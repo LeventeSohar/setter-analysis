@@ -90,6 +90,14 @@ def describe(dataset: Dataset) -> dict[str, Any]:
         "observations": len(dataset.observations),
         "players": len(dataset.players),
         "teams": len(dataset.teams),
+        # Reported because calibration became optional in schema 0.2.0: without
+        # this the CLI could not tell a clip whose calibration had not run from
+        # one whose calibration had.
+        "calibrated": dataset.calibration is not None,
+        "courtLines": (
+            0 if dataset.calibration is None else len(dataset.calibration.court_lines)
+        ),
+        "rotation": dataset.rotation(),
         "analysedSide": None if analysed is None else analysed.side.value,
         "framesWithBall": sum(
             1 for frame in dataset.frames if frame.ball_position is not None

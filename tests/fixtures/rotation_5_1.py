@@ -117,7 +117,9 @@ def build_rotation_dataset(rotation: int, court: CourtModel | None = None, sette
             if lineup_index == setter_lineup_index
             else PlayerRole.OTHER
         )
-        players.append(Player(track_id=track_id, team=CourtSide.NEAR, role=role))
+        players.append(
+            Player(track_id=track_id, team=CourtSide.NEAR, slot=slot, role=role)
+        )
         for frame in frames:
             observations.append(
                 PlayerObservation(

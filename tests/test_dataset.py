@@ -20,6 +20,8 @@ from src.dataset.io import (
 )
 from src.dataset.schema import (
     SCHEMA_VERSION,
+    CameraModel,
+    CourtLineSegment,
     Calibration,
     ClipMetadata,
     CourtSide,
@@ -47,8 +49,14 @@ def build_dataset() -> Dataset:
         ),
         calibration=Calibration(
             transform=[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-            court_lines=[(Point(0.0, 0.0), Point(100.0, 0.0))],
+            court_lines=[
+                CourtLineSegment(
+                    line="NEAR_BASELINE", start=Point(0.0, 0.0), end=Point(100.0, 0.0)
+                )
+            ],
             confidence=0.82,
+            camera_model=CameraModel(a=12.0, b=-340.0, c=4.5, max_residual=1.08),
+            missing_lines=["FAR_ATTACK_LINE"],
         ),
         frames=[
             Frame(index=0, timestamp=0.0, ball_position=Point(12.5, 40.0)),
@@ -231,7 +239,7 @@ def test_malformed_error_does_not_mention_schema_versions():
 def test_unsupported_version_error_names_the_version_and_the_supported_set():
     message = str(UnsupportedSchemaVersionError("9.9.9"))
     assert "9.9.9" in message
-    assert "0.1.0" in message
+    assert "0.2.0" in message
 
 
 def test_unsupported_version_error_keeps_the_found_version():

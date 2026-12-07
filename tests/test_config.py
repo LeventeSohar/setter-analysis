@@ -25,14 +25,26 @@ SHIPPED_CONFIG = REPO_ROOT / "config" / "default.yaml"
 # Every key section 5 of CONTEXT.md declares, with the values it records.
 EXPECTED_SET_VALUES = {
     "clip.min_duration": 2.0,
+    "court.min_line_length_fraction": 0.15,
+    "court.max_cross_angle_degrees": 25.0,
+    "court.min_side_angle_degrees": 50.0,
+    "court.merge_tolerance_pixels": 14.0,
+    "court.min_frame_support": 0.6,
+    "court.max_fit_residual_pixels": 2.5,
+    "court.canny_low": 60,
+    "court.canny_high": 180,
+    "court.hough_threshold": 80,
+    "court.hough_min_length_pixels": 90,
+    "court.hough_max_gap_pixels": 12,
     "clip.max_duration": 60.0,
     "rotation.reference_window_frames": 30,
     "rotation.min_track_observations": 1,
     "rotation.min_row_margin": 1.0,
     "rotation.min_slot_margin": 0.75,
+    "calibration.min_confidence": 0.5,
+    "calibration.max_check_error_metres": 0.5,
 }
 EXPECTED_UNSET_KEYS = (
-    "calibration.min_confidence",
     "detector.confidence",
     "detector.crop_margin",
     "detector.min_box_height",
@@ -93,12 +105,22 @@ def test_shipped_config_loads():
     assert isinstance(load_config(SHIPPED_CONFIG), Config)
 
 
-def test_shipped_config_declares_thirteen_keys():
-    assert len(load_config(SHIPPED_CONFIG)) == 15
+def test_shipped_config_declares_every_key_the_tables_list():
+    """The shipped file holds exactly the keys the two tables above name.
+
+    Named after what it checks rather than after a number. It was
+    ``test_shipped_config_declares_thirteen_keys`` asserting 26 — a name left
+    behind by an earlier bump, which is the same class of drift section 11 is
+    about, just inside a test. Deriving the count means the next bump cannot
+    leave this one lying either.
+    """
+    expected = len(EXPECTED_SET_VALUES) + len(EXPECTED_UNSET_KEYS)
+    assert len(load_config(SHIPPED_CONFIG)) == expected
 
 
 @pytest.mark.parametrize("key, value", sorted(EXPECTED_SET_VALUES.items()))
-def test_shipped_config_sets_the_rotation_keys(key: str, value: object):
+def test_shipped_config_sets_every_value_the_table_records(key: str, value: object):
+    """Covers clip, court, rotation and calibration, not just rotation."""
     assert load_config(SHIPPED_CONFIG).get(key) == value
 
 
@@ -116,7 +138,9 @@ def test_reading_an_unset_shipped_key_raises(key: str):
         load_config(SHIPPED_CONFIG).get(key)
 
 
-def test_shipped_config_unset_keys_are_exactly_the_expected_nine():
+def test_shipped_config_unset_keys_are_exactly_the_expected_ones():
+    """Both directions: no key left unset that should be chosen, and none
+    quietly chosen that the table still lists as outstanding."""
     assert load_config(SHIPPED_CONFIG).unset_keys() == EXPECTED_UNSET_KEYS
 
 
@@ -125,10 +149,30 @@ def test_default_config_path_points_at_the_shipped_file():
 
 
 def test_shipped_config_declares_no_court_dimensions():
-    """Court geometry belongs to CourtModel (NFR-R5), not to config."""
-    keys = load_config(SHIPPED_CONFIG).keys()
-    assert not [key for key in keys if "court" in key or "width" in key]
+    """Court geometry belongs to CourtModel (NFR-R5), not to config.
 
+    The ``court.*`` namespace is detection tuning, not geometry, so the test
+    names the dimensions themselves rather than banning a substring. It once
+    banned "court" outright and fired on the FR-4 thresholds, which was a
+    false positive, not a violation.
+    """
+    dimensions = (
+        "width",
+        "length",
+        "net_height",
+        "net_y",
+        "attack_line_distance",
+        "zone_width",
+        "zone_count",
+        "half_length",
+    )
+    keys = load_config(SHIPPED_CONFIG).keys()
+    offenders = [
+        key
+        for key in keys
+        if any(key.endswith("." + name) or key == name for name in dimensions)
+    ]
+    assert not offenders, offenders
 
 #get 
 
@@ -372,7 +416,9 @@ def test_describe_uses_camel_case_keys(tmp_path: Path):
 
 def test_cli_exits_zero_on_the_shipped_config(capsys):
     assert main([str(SHIPPED_CONFIG)]) == 0
-    assert "15 keys declared, 9 not set" in capsys.readouterr().out
+    declared = len(EXPECTED_SET_VALUES) + len(EXPECTED_UNSET_KEYS)
+    expected = f"{declared} keys declared, {len(EXPECTED_UNSET_KEYS)} not set"
+    assert expected in capsys.readouterr().out
 
 
 def test_cli_marks_unset_keys(capsys):

@@ -1,0 +1,1245 @@
+{
+  "schemaVersion": "0.2.0",
+  "clip": {
+    "id": "fixture-5-1-serve-receive-setter-slot-2",
+    "sourceFile": "synthetic:5-1-serve-receive-fixture",
+    "duration": 2.033333333333333,
+    "frameRate": 30.0,
+    "resolution": {
+      "width": 1280,
+      "height": 720
+    }
+  },
+  "calibration": {
+    "transform": [
+      [
+        0.015625,
+        0.0,
+        -5.5
+      ],
+      [
+        0.0,
+        -0.03125,
+        20.3125
+      ],
+      [
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "courtLines": [],
+    "confidence": 1.0,
+    "cameraModel": null,
+    "missingLines": []
+  },
+  "frames": [
+    {
+      "index": 0,
+      "timestamp": 0.0,
+      "ballPosition": null
+    },
+    {
+      "index": 5,
+      "timestamp": 0.16666666666666666,
+      "ballPosition": null
+    },
+    {
+      "index": 10,
+      "timestamp": 0.3333333333333333,
+      "ballPosition": null
+    },
+    {
+      "index": 15,
+      "timestamp": 0.5,
+      "ballPosition": null
+    },
+    {
+      "index": 20,
+      "timestamp": 0.6666666666666666,
+      "ballPosition": null
+    },
+    {
+      "index": 25,
+      "timestamp": 0.8333333333333334,
+      "ballPosition": null
+    },
+    {
+      "index": 30,
+      "timestamp": 1.0,
+      "ballPosition": null
+    },
+    {
+      "index": 35,
+      "timestamp": 1.1666666666666667,
+      "ballPosition": null
+    },
+    {
+      "index": 40,
+      "timestamp": 1.3333333333333333,
+      "ballPosition": null
+    },
+    {
+      "index": 45,
+      "timestamp": 1.5,
+      "ballPosition": null
+    },
+    {
+      "index": 50,
+      "timestamp": 1.6666666666666667,
+      "ballPosition": null
+    },
+    {
+      "index": 55,
+      "timestamp": 1.8333333333333333,
+      "ballPosition": null
+    },
+    {
+      "index": 60,
+      "timestamp": 2.0,
+      "ballPosition": null
+    }
+  ],
+  "observations": [
+    {
+      "frameIndex": 0,
+      "trackId": 1,
+      "boundingBox": {
+        "x": 806.68,
+        "y": 273.79999999999995,
+        "width": 50.64,
+        "height": 126.6
+      },
+      "courtPosition": {
+        "x": 7.5,
+        "y": 7.8
+      }
+    },
+    {
+      "frameIndex": 5,
+      "trackId": 1,
+      "boundingBox": {
+        "x": 806.68,
+        "y": 273.79999999999995,
+        "width": 50.64,
+        "height": 126.6
+      },
+      "courtPosition": {
+        "x": 7.5,
+        "y": 7.8
+      }
+    },
+    {
+      "frameIndex": 10,
+      "trackId": 1,
+      "boundingBox": {
+        "x": 806.68,
+        "y": 273.79999999999995,
+        "width": 50.64,
+        "height": 126.6
+      },
+      "courtPosition": {
+        "x": 7.5,
+        "y": 7.8
+      }
+    },
+    {
+      "frameIndex": 15,
+      "trackId": 1,
+      "boundingBox": {
+        "x": 806.68,
+        "y": 273.79999999999995,
+        "width": 50.64,
+        "height": 126.6
+      },
+      "courtPosition": {
+        "x": 7.5,
+        "y": 7.8
+      }
+    },
+    {
+      "frameIndex": 20,
+      "trackId": 1,
+      "boundingBox": {
+        "x": 806.68,
+        "y": 273.79999999999995,
+        "width": 50.64,
+        "height": 126.6
+      },
+      "courtPosition": {
+        "x": 7.5,
+        "y": 7.8
+      }
+    },
+    {
+      "frameIndex": 25,
+      "trackId": 1,
+      "boundingBox": {
+        "x": 806.68,
+        "y": 273.79999999999995,
+        "width": 50.64,
+        "height": 126.6
+      },
+      "courtPosition": {
+        "x": 7.5,
+        "y": 7.8
+      }
+    },
+    {
+      "frameIndex": 30,
+      "trackId": 1,
+      "boundingBox": {
+        "x": 806.68,
+        "y": 273.79999999999995,
+        "width": 50.64,
+        "height": 126.6
+      },
+      "courtPosition": {
+        "x": 7.5,
+        "y": 7.8
+      }
+    },
+    {
+      "frameIndex": 35,
+      "trackId": 1,
+      "boundingBox": {
+        "x": 806.68,
+        "y": 273.79999999999995,
+        "width": 50.64,
+        "height": 126.6
+      },
+      "courtPosition": {
+        "x": 7.5,
+        "y": 7.8
+      }
+    },
+    {
+      "frameIndex": 40,
+      "trackId": 1,
+      "boundingBox": {
+        "x": 806.68,
+        "y": 273.79999999999995,
+        "width": 50.64,
+        "height": 126.6
+      },
+      "courtPosition": {
+        "x": 7.5,
+        "y": 7.8
+      }
+    },
+    {
+      "frameIndex": 45,
+      "trackId": 1,
+      "boundingBox": {
+        "x": 806.68,
+        "y": 273.79999999999995,
+        "width": 50.64,
+        "height": 126.6
+      },
+      "courtPosition": {
+        "x": 7.5,
+        "y": 7.8
+      }
+    },
+    {
+      "frameIndex": 50,
+      "trackId": 1,
+      "boundingBox": {
+        "x": 806.68,
+        "y": 273.79999999999995,
+        "width": 50.64,
+        "height": 126.6
+      },
+      "courtPosition": {
+        "x": 7.5,
+        "y": 7.8
+      }
+    },
+    {
+      "frameIndex": 55,
+      "trackId": 1,
+      "boundingBox": {
+        "x": 806.68,
+        "y": 273.79999999999995,
+        "width": 50.64,
+        "height": 126.6
+      },
+      "courtPosition": {
+        "x": 7.5,
+        "y": 7.8
+      }
+    },
+    {
+      "frameIndex": 60,
+      "trackId": 1,
+      "boundingBox": {
+        "x": 806.68,
+        "y": 273.79999999999995,
+        "width": 50.64,
+        "height": 126.6
+      },
+      "courtPosition": {
+        "x": 7.5,
+        "y": 7.8
+      }
+    },
+    {
+      "frameIndex": 0,
+      "trackId": 2,
+      "boundingBox": {
+        "x": 614.92,
+        "y": 262.20000000000005,
+        "width": 50.160000000000004,
+        "height": 125.4
+      },
+      "courtPosition": {
+        "x": 4.5,
+        "y": 8.2
+      }
+    },
+    {
+      "frameIndex": 5,
+      "trackId": 2,
+      "boundingBox": {
+        "x": 614.92,
+        "y": 262.20000000000005,
+        "width": 50.160000000000004,
+        "height": 125.4
+      },
+      "courtPosition": {
+        "x": 4.5,
+        "y": 8.2
+      }
+    },
+    {
+      "frameIndex": 10,
+      "trackId": 2,
+      "boundingBox": {
+        "x": 614.92,
+        "y": 262.20000000000005,
+        "width": 50.160000000000004,
+        "height": 125.4
+      },
+      "courtPosition": {
+        "x": 4.5,
+        "y": 8.2
+      }
+    },
+    {
+      "frameIndex": 15,
+      "trackId": 2,
+      "boundingBox": {
+        "x": 614.92,
+        "y": 262.20000000000005,
+        "width": 50.160000000000004,
+        "height": 125.4
+      },
+      "courtPosition": {
+        "x": 4.5,
+        "y": 8.2
+      }
+    },
+    {
+      "frameIndex": 20,
+      "trackId": 2,
+      "boundingBox": {
+        "x": 614.92,
+        "y": 262.20000000000005,
+        "width": 50.160000000000004,
+        "height": 125.4
+      },
+      "courtPosition": {
+        "x": 4.5,
+        "y": 8.2
+      }
+    },
+    {
+      "frameIndex": 25,
+      "trackId": 2,
+      "boundingBox": {
+        "x": 614.92,
+        "y": 262.20000000000005,
+        "width": 50.160000000000004,
+        "height": 125.4
+      },
+      "courtPosition": {
+        "x": 4.5,
+        "y": 8.2
+      }
+    },
+    {
+      "frameIndex": 30,
+      "trackId": 2,
+      "boundingBox": {
+        "x": 614.92,
+        "y": 262.20000000000005,
+        "width": 50.160000000000004,
+        "height": 125.4
+      },
+      "courtPosition": {
+        "x": 4.5,
+        "y": 8.2
+      }
+    },
+    {
+      "frameIndex": 35,
+      "trackId": 2,
+      "boundingBox": {
+        "x": 614.92,
+        "y": 262.20000000000005,
+        "width": 50.160000000000004,
+        "height": 125.4
+      },
+      "courtPosition": {
+        "x": 4.5,
+        "y": 8.2
+      }
+    },
+    {
+      "frameIndex": 40,
+      "trackId": 2,
+      "boundingBox": {
+        "x": 614.92,
+        "y": 262.20000000000005,
+        "width": 50.160000000000004,
+        "height": 125.4
+      },
+      "courtPosition": {
+        "x": 4.5,
+        "y": 8.2
+      }
+    },
+    {
+      "frameIndex": 45,
+      "trackId": 2,
+      "boundingBox": {
+        "x": 614.92,
+        "y": 262.20000000000005,
+        "width": 50.160000000000004,
+        "height": 125.4
+      },
+      "courtPosition": {
+        "x": 4.5,
+        "y": 8.2
+      }
+    },
+    {
+      "frameIndex": 50,
+      "trackId": 2,
+      "boundingBox": {
+        "x": 614.92,
+        "y": 262.20000000000005,
+        "width": 50.160000000000004,
+        "height": 125.4
+      },
+      "courtPosition": {
+        "x": 4.5,
+        "y": 8.2
+      }
+    },
+    {
+      "frameIndex": 55,
+      "trackId": 2,
+      "boundingBox": {
+        "x": 614.92,
+        "y": 262.20000000000005,
+        "width": 50.160000000000004,
+        "height": 125.4
+      },
+      "courtPosition": {
+        "x": 4.5,
+        "y": 8.2
+      }
+    },
+    {
+      "frameIndex": 60,
+      "trackId": 2,
+      "boundingBox": {
+        "x": 614.92,
+        "y": 262.20000000000005,
+        "width": 50.160000000000004,
+        "height": 125.4
+      },
+      "courtPosition": {
+        "x": 4.5,
+        "y": 8.2
+      }
+    },
+    {
+      "frameIndex": 0,
+      "trackId": 3,
+      "boundingBox": {
+        "x": 419.8,
+        "y": 413.0,
+        "width": 56.400000000000006,
+        "height": 141.0
+      },
+      "courtPosition": {
+        "x": 1.5,
+        "y": 3.0
+      }
+    },
+    {
+      "frameIndex": 5,
+      "trackId": 3,
+      "boundingBox": {
+        "x": 419.8,
+        "y": 413.0,
+        "width": 56.400000000000006,
+        "height": 141.0
+      },
+      "courtPosition": {
+        "x": 1.5,
+        "y": 3.0
+      }
+    },
+    {
+      "frameIndex": 10,
+      "trackId": 3,
+      "boundingBox": {
+        "x": 419.8,
+        "y": 413.0,
+        "width": 56.400000000000006,
+        "height": 141.0
+      },
+      "courtPosition": {
+        "x": 1.5,
+        "y": 3.0
+      }
+    },
+    {
+      "frameIndex": 15,
+      "trackId": 3,
+      "boundingBox": {
+        "x": 419.8,
+        "y": 413.0,
+        "width": 56.400000000000006,
+        "height": 141.0
+      },
+      "courtPosition": {
+        "x": 1.5,
+        "y": 3.0
+      }
+    },
+    {
+      "frameIndex": 20,
+      "trackId": 3,
+      "boundingBox": {
+        "x": 419.8,
+        "y": 413.0,
+        "width": 56.400000000000006,
+        "height": 141.0
+      },
+      "courtPosition": {
+        "x": 1.5,
+        "y": 3.0
+      }
+    },
+    {
+      "frameIndex": 25,
+      "trackId": 3,
+      "boundingBox": {
+        "x": 419.8,
+        "y": 413.0,
+        "width": 56.400000000000006,
+        "height": 141.0
+      },
+      "courtPosition": {
+        "x": 1.5,
+        "y": 3.0
+      }
+    },
+    {
+      "frameIndex": 30,
+      "trackId": 3,
+      "boundingBox": {
+        "x": 419.8,
+        "y": 413.0,
+        "width": 56.400000000000006,
+        "height": 141.0
+      },
+      "courtPosition": {
+        "x": 1.5,
+        "y": 3.0
+      }
+    },
+    {
+      "frameIndex": 35,
+      "trackId": 3,
+      "boundingBox": {
+        "x": 419.8,
+        "y": 413.0,
+        "width": 56.400000000000006,
+        "height": 141.0
+      },
+      "courtPosition": {
+        "x": 1.5,
+        "y": 3.0
+      }
+    },
+    {
+      "frameIndex": 40,
+      "trackId": 3,
+      "boundingBox": {
+        "x": 419.8,
+        "y": 413.0,
+        "width": 56.400000000000006,
+        "height": 141.0
+      },
+      "courtPosition": {
+        "x": 1.5,
+        "y": 3.0
+      }
+    },
+    {
+      "frameIndex": 45,
+      "trackId": 3,
+      "boundingBox": {
+        "x": 419.8,
+        "y": 413.0,
+        "width": 56.400000000000006,
+        "height": 141.0
+      },
+      "courtPosition": {
+        "x": 1.5,
+        "y": 3.0
+      }
+    },
+    {
+      "frameIndex": 50,
+      "trackId": 3,
+      "boundingBox": {
+        "x": 419.8,
+        "y": 413.0,
+        "width": 56.400000000000006,
+        "height": 141.0
+      },
+      "courtPosition": {
+        "x": 1.5,
+        "y": 3.0
+      }
+    },
+    {
+      "frameIndex": 55,
+      "trackId": 3,
+      "boundingBox": {
+        "x": 419.8,
+        "y": 413.0,
+        "width": 56.400000000000006,
+        "height": 141.0
+      },
+      "courtPosition": {
+        "x": 1.5,
+        "y": 3.0
+      }
+    },
+    {
+      "frameIndex": 60,
+      "trackId": 3,
+      "boundingBox": {
+        "x": 419.8,
+        "y": 413.0,
+        "width": 56.400000000000006,
+        "height": 141.0
+      },
+      "courtPosition": {
+        "x": 1.5,
+        "y": 3.0
+      }
+    },
+    {
+      "frameIndex": 0,
+      "trackId": 4,
+      "boundingBox": {
+        "x": 418.9,
+        "y": 456.5,
+        "width": 58.2,
+        "height": 145.5
+      },
+      "courtPosition": {
+        "x": 1.5,
+        "y": 1.5
+      }
+    },
+    {
+      "frameIndex": 5,
+      "trackId": 4,
+      "boundingBox": {
+        "x": 418.9,
+        "y": 456.5,
+        "width": 58.2,
+        "height": 145.5
+      },
+      "courtPosition": {
+        "x": 1.5,
+        "y": 1.5
+      }
+    },
+    {
+      "frameIndex": 10,
+      "trackId": 4,
+      "boundingBox": {
+        "x": 418.9,
+        "y": 456.5,
+        "width": 58.2,
+        "height": 145.5
+      },
+      "courtPosition": {
+        "x": 1.5,
+        "y": 1.5
+      }
+    },
+    {
+      "frameIndex": 15,
+      "trackId": 4,
+      "boundingBox": {
+        "x": 418.9,
+        "y": 456.5,
+        "width": 58.2,
+        "height": 145.5
+      },
+      "courtPosition": {
+        "x": 1.5,
+        "y": 1.5
+      }
+    },
+    {
+      "frameIndex": 20,
+      "trackId": 4,
+      "boundingBox": {
+        "x": 418.9,
+        "y": 456.5,
+        "width": 58.2,
+        "height": 145.5
+      },
+      "courtPosition": {
+        "x": 1.5,
+        "y": 1.5
+      }
+    },
+    {
+      "frameIndex": 25,
+      "trackId": 4,
+      "boundingBox": {
+        "x": 418.9,
+        "y": 456.5,
+        "width": 58.2,
+        "height": 145.5
+      },
+      "courtPosition": {
+        "x": 1.5,
+        "y": 1.5
+      }
+    },
+    {
+      "frameIndex": 30,
+      "trackId": 4,
+      "boundingBox": {
+        "x": 418.9,
+        "y": 456.5,
+        "width": 58.2,
+        "height": 145.5
+      },
+      "courtPosition": {
+        "x": 1.5,
+        "y": 1.5
+      }
+    },
+    {
+      "frameIndex": 35,
+      "trackId": 4,
+      "boundingBox": {
+        "x": 418.9,
+        "y": 456.5,
+        "width": 58.2,
+        "height": 145.5
+      },
+      "courtPosition": {
+        "x": 1.5,
+        "y": 1.5
+      }
+    },
+    {
+      "frameIndex": 40,
+      "trackId": 4,
+      "boundingBox": {
+        "x": 418.9,
+        "y": 456.5,
+        "width": 58.2,
+        "height": 145.5
+      },
+      "courtPosition": {
+        "x": 1.5,
+        "y": 1.5
+      }
+    },
+    {
+      "frameIndex": 45,
+      "trackId": 4,
+      "boundingBox": {
+        "x": 418.9,
+        "y": 456.5,
+        "width": 58.2,
+        "height": 145.5
+      },
+      "courtPosition": {
+        "x": 1.5,
+        "y": 1.5
+      }
+    },
+    {
+      "frameIndex": 50,
+      "trackId": 4,
+      "boundingBox": {
+        "x": 418.9,
+        "y": 456.5,
+        "width": 58.2,
+        "height": 145.5
+      },
+      "courtPosition": {
+        "x": 1.5,
+        "y": 1.5
+      }
+    },
+    {
+      "frameIndex": 55,
+      "trackId": 4,
+      "boundingBox": {
+        "x": 418.9,
+        "y": 456.5,
+        "width": 58.2,
+        "height": 145.5
+      },
+      "courtPosition": {
+        "x": 1.5,
+        "y": 1.5
+      }
+    },
+    {
+      "frameIndex": 60,
+      "trackId": 4,
+      "boundingBox": {
+        "x": 418.9,
+        "y": 456.5,
+        "width": 58.2,
+        "height": 145.5
+      },
+      "courtPosition": {
+        "x": 1.5,
+        "y": 1.5
+      }
+    },
+    {
+      "frameIndex": 0,
+      "trackId": 5,
+      "boundingBox": {
+        "x": 611.2,
+        "y": 442.0,
+        "width": 57.6,
+        "height": 144.0
+      },
+      "courtPosition": {
+        "x": 4.5,
+        "y": 2.0
+      }
+    },
+    {
+      "frameIndex": 5,
+      "trackId": 5,
+      "boundingBox": {
+        "x": 611.2,
+        "y": 442.0,
+        "width": 57.6,
+        "height": 144.0
+      },
+      "courtPosition": {
+        "x": 4.5,
+        "y": 2.0
+      }
+    },
+    {
+      "frameIndex": 10,
+      "trackId": 5,
+      "boundingBox": {
+        "x": 611.2,
+        "y": 442.0,
+        "width": 57.6,
+        "height": 144.0
+      },
+      "courtPosition": {
+        "x": 4.5,
+        "y": 2.0
+      }
+    },
+    {
+      "frameIndex": 15,
+      "trackId": 5,
+      "boundingBox": {
+        "x": 611.2,
+        "y": 442.0,
+        "width": 57.6,
+        "height": 144.0
+      },
+      "courtPosition": {
+        "x": 4.5,
+        "y": 2.0
+      }
+    },
+    {
+      "frameIndex": 20,
+      "trackId": 5,
+      "boundingBox": {
+        "x": 611.2,
+        "y": 442.0,
+        "width": 57.6,
+        "height": 144.0
+      },
+      "courtPosition": {
+        "x": 4.5,
+        "y": 2.0
+      }
+    },
+    {
+      "frameIndex": 25,
+      "trackId": 5,
+      "boundingBox": {
+        "x": 611.2,
+        "y": 442.0,
+        "width": 57.6,
+        "height": 144.0
+      },
+      "courtPosition": {
+        "x": 4.5,
+        "y": 2.0
+      }
+    },
+    {
+      "frameIndex": 30,
+      "trackId": 5,
+      "boundingBox": {
+        "x": 611.2,
+        "y": 442.0,
+        "width": 57.6,
+        "height": 144.0
+      },
+      "courtPosition": {
+        "x": 4.5,
+        "y": 2.0
+      }
+    },
+    {
+      "frameIndex": 35,
+      "trackId": 5,
+      "boundingBox": {
+        "x": 611.2,
+        "y": 442.0,
+        "width": 57.6,
+        "height": 144.0
+      },
+      "courtPosition": {
+        "x": 4.5,
+        "y": 2.0
+      }
+    },
+    {
+      "frameIndex": 40,
+      "trackId": 5,
+      "boundingBox": {
+        "x": 611.2,
+        "y": 442.0,
+        "width": 57.6,
+        "height": 144.0
+      },
+      "courtPosition": {
+        "x": 4.5,
+        "y": 2.0
+      }
+    },
+    {
+      "frameIndex": 45,
+      "trackId": 5,
+      "boundingBox": {
+        "x": 611.2,
+        "y": 442.0,
+        "width": 57.6,
+        "height": 144.0
+      },
+      "courtPosition": {
+        "x": 4.5,
+        "y": 2.0
+      }
+    },
+    {
+      "frameIndex": 50,
+      "trackId": 5,
+      "boundingBox": {
+        "x": 611.2,
+        "y": 442.0,
+        "width": 57.6,
+        "height": 144.0
+      },
+      "courtPosition": {
+        "x": 4.5,
+        "y": 2.0
+      }
+    },
+    {
+      "frameIndex": 55,
+      "trackId": 5,
+      "boundingBox": {
+        "x": 611.2,
+        "y": 442.0,
+        "width": 57.6,
+        "height": 144.0
+      },
+      "courtPosition": {
+        "x": 4.5,
+        "y": 2.0
+      }
+    },
+    {
+      "frameIndex": 60,
+      "trackId": 5,
+      "boundingBox": {
+        "x": 611.2,
+        "y": 442.0,
+        "width": 57.6,
+        "height": 144.0
+      },
+      "courtPosition": {
+        "x": 4.5,
+        "y": 2.0
+      }
+    },
+    {
+      "frameIndex": 0,
+      "trackId": 6,
+      "boundingBox": {
+        "x": 805.9,
+        "y": 311.5,
+        "width": 52.2,
+        "height": 130.5
+      },
+      "courtPosition": {
+        "x": 7.5,
+        "y": 6.5
+      }
+    },
+    {
+      "frameIndex": 5,
+      "trackId": 6,
+      "boundingBox": {
+        "x": 805.9,
+        "y": 311.5,
+        "width": 52.2,
+        "height": 130.5
+      },
+      "courtPosition": {
+        "x": 7.5,
+        "y": 6.5
+      }
+    },
+    {
+      "frameIndex": 10,
+      "trackId": 6,
+      "boundingBox": {
+        "x": 805.9,
+        "y": 311.5,
+        "width": 52.2,
+        "height": 130.5
+      },
+      "courtPosition": {
+        "x": 7.5,
+        "y": 6.5
+      }
+    },
+    {
+      "frameIndex": 15,
+      "trackId": 6,
+      "boundingBox": {
+        "x": 805.9,
+        "y": 311.5,
+        "width": 52.2,
+        "height": 130.5
+      },
+      "courtPosition": {
+        "x": 7.5,
+        "y": 6.5
+      }
+    },
+    {
+      "frameIndex": 20,
+      "trackId": 6,
+      "boundingBox": {
+        "x": 805.9,
+        "y": 311.5,
+        "width": 52.2,
+        "height": 130.5
+      },
+      "courtPosition": {
+        "x": 7.5,
+        "y": 6.5
+      }
+    },
+    {
+      "frameIndex": 25,
+      "trackId": 6,
+      "boundingBox": {
+        "x": 805.9,
+        "y": 311.5,
+        "width": 52.2,
+        "height": 130.5
+      },
+      "courtPosition": {
+        "x": 7.5,
+        "y": 6.5
+      }
+    },
+    {
+      "frameIndex": 30,
+      "trackId": 6,
+      "boundingBox": {
+        "x": 805.9,
+        "y": 311.5,
+        "width": 52.2,
+        "height": 130.5
+      },
+      "courtPosition": {
+        "x": 7.5,
+        "y": 6.5
+      }
+    },
+    {
+      "frameIndex": 35,
+      "trackId": 6,
+      "boundingBox": {
+        "x": 805.9,
+        "y": 311.5,
+        "width": 52.2,
+        "height": 130.5
+      },
+      "courtPosition": {
+        "x": 7.5,
+        "y": 6.5
+      }
+    },
+    {
+      "frameIndex": 40,
+      "trackId": 6,
+      "boundingBox": {
+        "x": 805.9,
+        "y": 311.5,
+        "width": 52.2,
+        "height": 130.5
+      },
+      "courtPosition": {
+        "x": 7.5,
+        "y": 6.5
+      }
+    },
+    {
+      "frameIndex": 45,
+      "trackId": 6,
+      "boundingBox": {
+        "x": 805.9,
+        "y": 311.5,
+        "width": 52.2,
+        "height": 130.5
+      },
+      "courtPosition": {
+        "x": 7.5,
+        "y": 6.5
+      }
+    },
+    {
+      "frameIndex": 50,
+      "trackId": 6,
+      "boundingBox": {
+        "x": 805.9,
+        "y": 311.5,
+        "width": 52.2,
+        "height": 130.5
+      },
+      "courtPosition": {
+        "x": 7.5,
+        "y": 6.5
+      }
+    },
+    {
+      "frameIndex": 55,
+      "trackId": 6,
+      "boundingBox": {
+        "x": 805.9,
+        "y": 311.5,
+        "width": 52.2,
+        "height": 130.5
+      },
+      "courtPosition": {
+        "x": 7.5,
+        "y": 6.5
+      }
+    },
+    {
+      "frameIndex": 60,
+      "trackId": 6,
+      "boundingBox": {
+        "x": 805.9,
+        "y": 311.5,
+        "width": 52.2,
+        "height": 130.5
+      },
+      "courtPosition": {
+        "x": 7.5,
+        "y": 6.5
+      }
+    }
+  ],
+  "players": [
+    {
+      "trackId": 1,
+      "team": "NEAR",
+      "slot": 2,
+      "role": "SETTER"
+    },
+    {
+      "trackId": 2,
+      "team": "NEAR",
+      "slot": 3,
+      "role": "OUTSIDE"
+    },
+    {
+      "trackId": 3,
+      "team": "NEAR",
+      "slot": 4,
+      "role": "MIDDLE"
+    },
+    {
+      "trackId": 4,
+      "team": "NEAR",
+      "slot": 5,
+      "role": "OPPOSITE"
+    },
+    {
+      "trackId": 5,
+      "team": "NEAR",
+      "slot": 6,
+      "role": "OUTSIDE"
+    },
+    {
+      "trackId": 6,
+      "team": "NEAR",
+      "slot": 1,
+      "role": "LIBERO"
+    }
+  ],
+  "teams": [
+    {
+      "side": "NEAR",
+      "isAnalysed": true
+    },
+    {
+      "side": "FAR",
+      "isAnalysed": false
+    }
+  ]
+}

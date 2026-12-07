@@ -241,6 +241,23 @@ def test_the_states_are_distinct(court: CourtModel) -> None:
     assert len(arrangements) == SLOT_COUNT
 
 
+@pytest.mark.parametrize("rotation", ROTATIONS)
+def test_the_stored_slot_agrees_with_the_measured_one(
+    rotation: int, court: CourtModel
+) -> None:
+    """Nominal positions, so the stored slot and the measured slot must match.
+
+    Added with schema 0.2.0, which gave Player a slot. This is the opposite of
+    the serve-receive fixture, where they deliberately disagree for two players
+    because a spread formation defeats a rank split — so asserting the agreement
+    here is what makes that disagreement meaningful rather than a quirk.
+    """
+    dataset = read_dataset(fixture_path(rotation))
+    measured = slots_by_track(dataset, court)
+    for player in dataset.players:
+        assert player.slot == measured[player.track_id]
+
+
 def test_setter_covers_every_slot_once(court: CourtModel) -> None:
     occupied = []
     for rotation in ROTATIONS:

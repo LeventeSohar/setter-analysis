@@ -1,12 +1,15 @@
 import pytest
 
-from src.courtmodel.model import(
+from src.courtmodel.model import (
     BACK_ROW_SLOTS,
+    CORNER_LINES,
     FRONT_ROW_SLOTS,
     SLOT_COUNT,
     AttackZone,
+    CourtLine,
     CourtModel,
 )
+
 from src.dataset.schema import CourtSide, Point
 
 NEAR = CourtSide.NEAR
@@ -216,3 +219,115 @@ def test_front_row_setter_rotations(court):
 def test_setter_slot_rejects_bad_rotations(court):
     with pytest.raises(ValueError):
         court.setter_slot(7)
+
+def test_star_import_names_resolve():
+    """__all__ is inert until something stars the module, so assert it directly."""
+    import src.courtmodel as courtmodel
+
+    for name in courtmodel.__all__:
+        assert hasattr(courtmodel, name), name
+
+
+
+# -- court lines (FR-4) -------------------------------------------------------
+
+
+def test_cross_lines_are_ordered_from_the_camera():
+    """A detector labels them by this order alone, before any homography."""
+    assert CourtModel().cross_lines() == (
+        CourtLine.NEAR_BASELINE,
+        CourtLine.NEAR_ATTACK_LINE,
+        CourtLine.CENTRE_LINE,
+        CourtLine.FAR_ATTACK_LINE,
+        CourtLine.FAR_BASELINE,
+    )
+
+
+def test_side_lines_are_ordered_from_the_cameras_left():
+    assert CourtModel().side_lines() == (
+        CourtLine.LEFT_SIDELINE,
+        CourtLine.RIGHT_SIDELINE,
+    )
+
+
+def test_court_lines_is_every_line():
+    court = CourtModel()
+    assert set(court.court_lines()) == set(CourtLine)
+    assert len(court.court_lines()) == 7
+
+
+def test_cross_line_distances_increase_from_the_camera():
+    court = CourtModel()
+    distances = [court.line_distance(line) for line in court.cross_lines()]
+    assert distances == sorted(distances)
+
+
+def test_the_near_baseline_is_the_origin():
+    assert CourtModel().line_distance(CourtLine.NEAR_BASELINE) == 0.0
+
+
+def test_the_centre_line_is_at_the_net():
+    court = CourtModel()
+    assert court.line_distance(CourtLine.CENTRE_LINE) == court.net_y
+
+
+def test_the_far_baseline_is_a_full_court_away():
+    court = CourtModel()
+    assert court.line_distance(CourtLine.FAR_BASELINE) == court.length
+
+
+def test_attack_lines_sit_either_side_of_the_net():
+    court = CourtModel()
+    near = court.line_distance(CourtLine.NEAR_ATTACK_LINE)
+    far = court.line_distance(CourtLine.FAR_ATTACK_LINE)
+    assert court.net_y - near == pytest.approx(court.attack_line_distance)
+    assert far - court.net_y == pytest.approx(court.attack_line_distance)
+
+
+def test_a_sideline_has_no_distance_across_the_court():
+    with pytest.raises(ValueError):
+        CourtModel().line_distance(CourtLine.LEFT_SIDELINE)
+
+
+def test_cross_line_endpoints_span_the_width():
+    court = CourtModel()
+    start, end = court.line_endpoints(CourtLine.CENTRE_LINE)
+    assert (start.x, end.x) == (0.0, court.width)
+    assert start.y == end.y == court.net_y
+
+
+def test_side_line_endpoints_span_the_length():
+    court = CourtModel()
+    start, end = court.line_endpoints(CourtLine.RIGHT_SIDELINE)
+    assert (start.y, end.y) == (0.0, court.length)
+    assert start.x == end.x == court.width
+
+
+def test_the_left_sideline_is_at_x_zero():
+    """Low x is the camera's left, as the coordinate system declares."""
+    start, _ = CourtModel().line_endpoints(CourtLine.LEFT_SIDELINE)
+    assert start.x == 0.0
+
+
+def test_the_four_corner_lines_bound_the_court():
+    court = CourtModel()
+    corners = [line for line in court.court_lines() if court.is_corner_line(line)]
+    assert set(corners) == CORNER_LINES
+    assert len(corners) == 4
+
+
+def test_the_attack_and_centre_lines_are_not_corner_lines():
+    court = CourtModel()
+    for line in (
+        CourtLine.NEAR_ATTACK_LINE,
+        CourtLine.CENTRE_LINE,
+        CourtLine.FAR_ATTACK_LINE,
+    ):
+        assert not court.is_corner_line(line)
+
+
+def test_every_line_endpoint_is_in_bounds():
+    court = CourtModel()
+    for line in court.court_lines():
+        for point in court.line_endpoints(line):
+            assert court.is_in_bounds(point)

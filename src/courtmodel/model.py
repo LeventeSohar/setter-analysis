@@ -54,6 +54,48 @@ BACK_ROW_SLOTS = frozenset({1, 5, 6})
 _FRONT_ROW_BY_BAND = (4, 3, 2)
 _BACK_ROW_BY_BAND = (5, 6, 1)
 
+class CourtLine(Enum):
+    """The painted lines of a volleyball court.
+
+    Named rather than numbered because every later stage refers to them by
+    role: CourtCalibration intersects the four corner lines for a homography,
+    and a reader of the thesis should not have to decode an index.
+    """
+
+    NEAR_BASELINE = "NEAR_BASELINE"
+    NEAR_ATTACK_LINE = "NEAR_ATTACK_LINE"
+    CENTRE_LINE = "CENTRE_LINE"
+    FAR_ATTACK_LINE = "FAR_ATTACK_LINE"
+    FAR_BASELINE = "FAR_BASELINE"
+    LEFT_SIDELINE = "LEFT_SIDELINE"
+    RIGHT_SIDELINE = "RIGHT_SIDELINE"
+
+
+# The lines that run across the court, ordered from the camera outwards. A
+# detector working in image space can label them by this order alone, without
+# a homography, because an end camera never reorders them.
+CROSS_LINES = (
+    CourtLine.NEAR_BASELINE,
+    CourtLine.NEAR_ATTACK_LINE,
+    CourtLine.CENTRE_LINE,
+    CourtLine.FAR_ATTACK_LINE,
+    CourtLine.FAR_BASELINE,
+)
+
+# The lines that run along the court, ordered from the camera's left.
+SIDE_LINES = (CourtLine.LEFT_SIDELINE, CourtLine.RIGHT_SIDELINE)
+
+# The four lines whose intersections are the court corners. These are the ones
+# CourtCalibration needs; the rest are useful but not required.
+CORNER_LINES = frozenset(
+    {
+        CourtLine.NEAR_BASELINE,
+        CourtLine.FAR_BASELINE,
+        CourtLine.LEFT_SIDELINE,
+        CourtLine.RIGHT_SIDELINE,
+    }
+)
+
 
 class AttackZone(Enum):
     LEFT = "LEFT"
@@ -131,6 +173,51 @@ class CourtModel:
         y = self.net_y - offset if side is CourtSide.NEAR else self.net_y + offset
 
         return Point(x=x, y=y)
+
+        #Court lines
+
+    def cross_lines(self) -> tuple[CourtLine, ...]:
+        """Return the lines running across the court, ordered from the camera.
+
+        An end camera behind the near baseline sees these in this order and
+        never reorders them, which is what lets a detector label them from
+        image position alone, before any homography exists.
+        """
+        return CROSS_LINES
+
+    def side_lines(self) -> tuple[CourtLine, ...]:
+        """Return the lines running along the court, ordered from the camera's left."""
+        return SIDE_LINES
+
+    def court_lines(self) -> tuple[CourtLine, ...]:
+        """Return every painted line, cross lines first then side lines."""
+        return CROSS_LINES + SIDE_LINES
+
+    def is_corner_line(self, line: CourtLine) -> bool:
+        """Return whether this line bounds the court, and so forms a corner."""
+        return line in CORNER_LINES
+
+    def line_endpoints(self, line: CourtLine) -> tuple[Point, Point]:
+        """Return a line's two ends in court metres."""
+        if line in SIDE_LINES:
+            x = 0.0 if line is CourtLine.LEFT_SIDELINE else self.width
+            return (Point(x=x, y=0.0), Point(x=x, y=self.length))
+        y = self.line_distance(line)
+        return (Point(x=0.0, y=y), Point(x=self.width, y=y))
+
+    def line_distance(self, line: CourtLine) -> float:
+        """Return a cross line's distance in metres from the near baseline."""
+        distances = {
+            CourtLine.NEAR_BASELINE: 0.0,
+            CourtLine.NEAR_ATTACK_LINE: self.net_y - self.attack_line_distance,
+            CourtLine.CENTRE_LINE: self.net_y,
+            CourtLine.FAR_ATTACK_LINE: self.net_y + self.attack_line_distance,
+            CourtLine.FAR_BASELINE: self.length,
+        }
+        if line not in distances:
+            raise ValueError(f"{line} does not run across the court")
+        return distances[line]
+
 
     # -- Rotation rules -------------------------------------------------------
 

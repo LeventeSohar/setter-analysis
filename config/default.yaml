@@ -15,7 +15,37 @@ clip:
   # Longest plausible rally, in seconds. Above this the file is more likely an
   # uncut match or a timeout left on the main camera.
   max_duration: 60.0
-  
+
+court:
+  # -- classification --------------------------------------------------------
+  # A line shorter than this fraction of the frame width is not a court line.
+  # Checked on the reassembled line, never on a single fragment.
+  min_line_length_fraction: 0.15
+  # A segment within this many degrees of horizontal runs across the court.
+  max_cross_angle_degrees: 25.0
+  # A segment at least this far from horizontal is a side line. Must exceed
+  # max_cross_angle_degrees, or a segment could be both.
+  min_side_angle_degrees: 50.0
+  # How close two fragments must be to be pieces of one painted line: image
+  # row for a cross line, perpendicular distance from the origin for a side
+  # line. A Hough transform splits every real line into fragments.
+  merge_tolerance_pixels: 14.0
+  # A line must appear in at least this fraction of the sampled frames. The
+  # camera is static, so a real line appears in nearly all of them; a player's
+  # limb appears in a few.
+  min_frame_support: 0.6
+  # Largest gap, in pixels, between a line's observed row and where the fitted
+  # camera model puts it. The real court fits to 1.08px on the reference clip;
+  # the net's lower edge costs 3.9px, so this margin is narrower than it looks.
+  max_fit_residual_pixels: 2.5
+
+  # -- the OpenCV line detector ----------------------------------------------
+  canny_low: 60
+  canny_high: 180
+  hough_threshold: 80
+  hough_min_length_pixels: 90
+  hough_max_gap_pixels: 12
+
 detector:
   # Minimum YOLO class confidence for a player or ball box to be kept.
   confidence: null
@@ -34,7 +64,9 @@ sampling:
 
 calibration:
   # Below this homography confidence the clip is reported unusable.
-  min_confidence: null
+  min_confidence: 0.5
+
+  max_check_error_metres: 0.5
 
 teams:
   # Tracks with fewer observations than this are not assigned a side.

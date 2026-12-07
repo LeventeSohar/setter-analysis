@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "0.1.0",
+  "schemaVersion": "0.2.0",
   "clip": {
     "id": "fixture-5-1-setter-slot-2",
     "sourceFile": "synthetic:5-1-rotation-fixture",
@@ -29,7 +29,9 @@
       ]
     ],
     "courtLines": [],
-    "confidence": 1.0
+    "confidence": 1.0,
+    "cameraModel": null,
+    "missingLines": []
   },
   "frames": [
     {
@@ -484,31 +486,37 @@
     {
       "trackId": 1,
       "team": "NEAR",
+      "slot": 2,
       "role": "SETTER"
     },
     {
       "trackId": 2,
       "team": "NEAR",
+      "slot": 3,
       "role": "OTHER"
     },
     {
       "trackId": 3,
       "team": "NEAR",
+      "slot": 4,
       "role": "OTHER"
     },
     {
       "trackId": 4,
       "team": "NEAR",
+      "slot": 5,
       "role": "OTHER"
     },
     {
       "trackId": 5,
       "team": "NEAR",
+      "slot": 6,
       "role": "OTHER"
     },
     {
       "trackId": 6,
       "team": "NEAR",
+      "slot": 1,
       "role": "OTHER"
     }
   ],
