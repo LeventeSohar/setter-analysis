@@ -6,20 +6,19 @@ top. It is the only thing the assistant knows about the repo. If it is out of
 date, the code you get back will be wrong — update it at the end of every module
 chat (see section 9).
 
-**Schema version:** 0.2.0 · **Last updated:** 2026-12-10
+**Schema version:** 0.2.0 · **Last updated:** 2026-12-11
 
-> **Verified 2026-12-10 by running the suite and the stages**, not from memory.
-> Every count below is copied from pytest's output and every measurement from a
-> run on the reference footage. The previous revision (2026-12-07) was correct
-> when written and went stale across two stages, which is what section 9 rule 6
-> is about.
-
-> **Corrected later on 2026-12-10, against the working copy.** That
-> verification was not of this working copy: `src/track/`, `tests/test_track.py`
-> and `.claude/agents/test-author.md` did not exist here, nor in git history,
-> `requirements.txt` had not been rewritten, and the suite was 1010 tests with
-> 28 config keys. FR-5 was then **rebuilt** from section 6's FR-5 decisions and
-> run on all 452 consecutive frames. The counts below are from that rebuild.
+> **Verified 2026-12-11 against commit `6e06ca5` on `origin/main`**, by running
+> the suite with and without OpenCV and collecting every test file. Every count
+> below is copied from pytest's output and every measurement from a run on the
+> reference footage. The 2026-12-10 revision recorded FR-5 as done when it did
+> not exist on disk; it was rebuilt that day, which is the fourth audit in
+> section 10.
+>
+> **Since then, uncommitted in the working copy (2026-12-11):** FR-8,
+> `src/teams/` and `tests/test_teams.py`, the two `teams.*` keys, and
+> `tools/track_players.py --tracks`. The counts in section 2 include them and
+> were copied from pytest run on the working copy, not on `6e06ca5`.
 
 > **Supervisor meeting 2026-11-30.** Player identification was re-specified:
 > positions and movement are to be compared between players as x,y coordinates
@@ -57,8 +56,10 @@ Added 2026-11-30, from the supervisors and from the way the system will be used:
   clip.
 
 **Where the work stands.** Video in, court metres out, players found on that
-floor, and those players joined into tracks. FR-1, FR-4, FR-6/7, FR-2 and FR-5
-are built and run. The next stage is FR-8, then the FR-9 extension and FR-10.
+floor, joined into tracks, and each track given a team and the libero found.
+FR-1, FR-4, FR-6/7, FR-2 and FR-5 are built, run, committed and pushed
+(`6e06ca5`); FR-8 is built and run and not yet committed. Tracks mostly hold
+one team; a few still mix (section 7). Next is the FR-9 extension, then FR-10.
 
 The goal behind the goal is still a training set. Four things stand between here
 and analysing a set direction, and only the first is the stage chain:
@@ -195,9 +196,8 @@ src/
     yolo.py          YoloDetector — a YOLO seam                          113
     images.py        load_frames + FrameError — a cv2 seam                50
     cli.py           main + describe; the composition root               132
-    README.md                                                            137
-  track/             DONE — PlayerTracker (FR-5), REBUILT 2026-12-10; the
-                     first version was recorded here but never existed on disk
+    README.md                                                             76
+  track/             DONE — PlayerTracker (FR-5), rebuilt 2026-12-10
     __init__.py      exports the stage and its vocabulary                 21
     __main__.py      `python -m src.track`                                 5
     tracker.py       PlayerTracker + Track + TrackedObservation
@@ -207,34 +207,44 @@ src/
     appearance.py    TorsoColour — a cv2 seam, torso CIELAB (a*, b*)     133
     cli.py           main + describe + read_detections; composition root 157
     README.md                                                             86
-  teams/             TeamSeparator — not created; section 13 stage B, NEXT
+  teams/             DONE — TeamSeparator (FR-8), added 2026-12-11
+    __init__.py      exports the stage and its vocabulary                 23
+    __main__.py      `python -m src.teams`                                 5
+    separator.py     TeamSeparator + TeamResult + TrackTeam + Reason
+                     + TrackLike + ObservationLike + ConfigLike
+                     + TeamError; colour from the data, no seam          597
+    cli.py           main + describe + read_tracks; composition root     163
+    README.md                                                             75
   setter/            SetterIdentifier — not created; stages E-G
   runner/            RallyAnalysis — not created
 config/
-  default.yaml       35 tunable values, 6 of them null
+  default.yaml       36 tunable values, 5 of them null
 data/                gitignored (`/data/`); footage referenced by path, never
   clips/             hardcoded — clip paths come from CLI or config
   frames/            20 extracted stills, every 22 frames
 tools/
   overlay_court.py   draws the calibrated court back onto a frame
-  track_players.py   FR-4 -> FR-6/7 -> FR-2 on consecutive frames; writes a
-                     detections file for FR-5; --overlay draws the tracks    194
-tests/
+  track_players.py   FR-4 -> FR-6/7 -> FR-2 on consecutive frames, measures
+                     torso colour, writes a detections file for FR-5;
+                     --tracks writes FR-5's tracks for FR-8;
+                     --overlay draws the tracks                              225
+tests/                               tests  lines
   __init__.py
-  test_serve_receive_fixture.py  229
-  test_rotation_fixture.py       154
-  test_courtmodel.py             118
-  test_config.py                  92
-  test_court.py                   84
-  test_calibration.py             79
-  test_clip.py                    61
-  test_rotation.py                55
-  test_detect.py                  44
-  test_conventions.py             44
-  test_track.py                 1415 lines, 199 tests
-  test_notation.py                28
-  test_dataset.py                 17
-  test_court_images.py            11
+  test_serve_receive_fixture.py        229    711
+  test_track.py                        199   1415
+  test_teams.py                        103    957
+  test_rotation_fixture.py             154    338
+  test_courtmodel.py                   118    332
+  test_config.py                        96    446
+  test_court.py                         84    737
+  test_calibration.py                   79    870
+  test_clip.py                          61    535
+  test_rotation.py                      55    353
+  test_detect.py                        44    391
+  test_conventions.py                   44    593
+  test_notation.py                      28     78
+  test_dataset.py                       17    250
+  test_court_images.py                  11    191
   fixtures/
     __init__.py
     rotation_5_1.py        six 5-1 rotational states, built from CourtModel
@@ -244,12 +254,12 @@ tests/
                            serve_receive_5_1_setter_slot_{1..6}.json, committed
 cspell.json          NOT YET WRITTEN
 sample_clip.json     fixture written by build_dataset(), committed
-requirements.txt     STILL the partial pip freeze — iniconfig, packaging, pluggy,
-                     Pygments, pytest twice, PyYAML. Recorded as rewritten; it
-                     was not. See section 7
+requirements.txt     the partial pip freeze — iniconfig, packaging, pluggy,
+                     Pygments, pytest twice, PyYAML. Left as is by decision,
+                     2026-12-10. See section 7
 ```
 
-**1219 tests, all passing.** Without OpenCV: **1180 pass and 39 skip, no
+**1325 tests, all passing.** Without OpenCV: **1286 pass and 39 skip, no
 failures and no collection errors** — checked by uninstalling it, not by reading
 the code. Both runs in `.venv`, now a native arm64 Python 3.12.
 
@@ -286,7 +296,7 @@ which is what the ratchet is for.
 | 4 | Players | `PlayerDetector` | FR-2 | **done**, verified on footage |
 | — | Ball | `PlayerDetector` | FR-3 | **deferred** — see section 7 |
 | 5 | Tracking | `PlayerTracker` | FR-5 | **done** (rebuilt), run on 452 consecutive frames; a torso-colour gate stops cross-team swaps at the net, at the cost of fragmenting tracks mid-rally |
-| 6 | Team separation | `TeamSeparator` | FR-8 | not started — **next** |
+| 6 | Team separation | `TeamSeparator` | FR-8 | **done**, run on FR-5's tracks from all 452 frames and every verdict checked by eye; not yet committed |
 | 7 | Dataset file | — | NFR-R1, R3 | **done** (0.2.0) |
 | 8 | Rotation | `RotationClassifier` | FR-9 | **done**, extension pending |
 | 9 | Setter identity | `SetterIdentifier` | FR-10 | not started, **designed** (section 13) |
@@ -320,9 +330,9 @@ the setter by second-touch endpoint movement — has been superseded by section
 
 **3. Fixtures and conventions.** Done 2026-12-02 and 2026-12-06.
 
-**4. Players on the floor.** `PlayerDetector` (FR-2) and `PlayerTracker` (FR-5)
-done 2026-12-10. `TeamSeparator` (FR-8) is what remains, and it is the first
-stage that reads real pixels for colour.
+**4. Players on the floor.** Done: `PlayerDetector` (FR-2) and `PlayerTracker`
+(FR-5) 2026-12-10, `TeamSeparator` (FR-8) 2026-12-11. FR-8 reads the colour FR-5
+measured through the data and opens no frame.
 
 **5. FR-9's serve-receive extension**, then **FR-10** (section 13 stages C to
 G), against the fixture first and the reference clip second.
@@ -407,7 +417,7 @@ including `calibrated`, `courtLines` and `rotation`; exit 0 readable, 1 not.
 
 ## 5. Config keys
 
-All 35 tunable values resolve from `config/default.yaml` (NFR-R4). No numeric
+All 36 tunable values resolve from `config/default.yaml` (NFR-R4). No numeric
 literals in stage code. The loader is `src/config`.
 
 A key set to `null` is declared but not set: reading it raises
@@ -452,18 +462,20 @@ namespace is detection tuning, not geometry.
 | `sampling.stride` | RallyAnalysis | not set |
 | `sampling.serve_window` | RallyAnalysis | not set |
 | `sampling.set_window` | RallyAnalysis | not set |
-| `teams.min_track_observations` | TeamSeparator | not set |
+| `teams.min_track_observations` | TeamSeparator | 10 |
+| `teams.max_colour_distance` | TeamSeparator | 25.0 |
 | `setter.ambiguity_margin` | SetterIdentifier | not set |
 
-`python -m src.config` prints this from the file: **35 keys declared, 6 not
+`python -m src.config` prints this from the file: **36 keys declared, 5 not
 set.** `tests/test_config.py` pins the table and derives both counts from it, so
 a key added without updating the table fails rather than drifting.
 
-**Section 13 needs four more keys that do not exist yet**:
-`teams.libero_colour_distance`, `rotation.max_stationary_speed`,
-`setter.convergence_window_seconds` and `setter.setting_zone_radius`. They
-should be declared `null` when the stage that reads each one is written, not
-before.
+**Section 13 needs three more keys that do not exist yet**:
+`rotation.max_stationary_speed`, `setter.convergence_window_seconds` and
+`setter.setting_zone_radius`. They should be declared `null` when the stage that
+reads each one is written, not before. (This used to list a fourth,
+`teams.libero_colour_distance`; FR-8 finds the libero with
+`teams.max_colour_distance`, so it was never added.)
 
 `detector.crop_margin` stays unset on purpose: it is padding for a pose crop,
 which is a different thing from a court margin, and repurposing it would have
@@ -495,7 +507,18 @@ Measured bounds, for when those thresholds are chosen:
   the median, 14 at p95, 41 at p99 (readings through an overlapping body). Swept
   15-40: tracks holding 3+ clearly-red and 3+ clearly-yellow readings fall from
   7 (no gate) to 2 (25) to 0 (20). The cost is 31 tracks becoming 66, all of the
-  extra after frame 120. The libero reads (6, -22), blue.
+  extra after frame 120. The libero reads (6, -22), blue. **The "0 at 20" was
+  measured by that metric only**: looked at 2026-12-11, tracks 15, 28 and 55
+  still hold players of both teams, read as blends rather than clear readings.
+- `teams.max_colour_distance` at 25.0, measured 2026-12-11 on FR-5's 66 tracks
+  from all 452 frames: team colours (37, 11) and (-5, 37), 49.4 apart, so 25 is
+  the largest radius reaching only one. At 20, three long USA tracks (1, 9, 21;
+  374 observations) read 22-24 from the near colour and go unassigned; at 27.5
+  the net blends 15 and 28 are given a team. The net blends lie 3-15 from the
+  line between the team colours, the libero's tracks 44-51. Far team's libero
+  reads 21 from ours.
+- `teams.min_track_observations` at 10 is a starting value, one clip: the four
+  tracks below it (3-8 observations) are all fragments or blends.
 
 The `clip.*`, `court.*`, `detector.*` and `track.*` keys are **set** rather than
 null, unlike the unwritten stages' keys, because a null would make those stages
@@ -656,6 +679,22 @@ used to say FR-2's output went to FR-5 with no conversion at all.)
 | The colour is measured by the composition root, not the tracker | FR-5's stage logic stays pixel-free and tested with no image; `appearance.py` is the one cv2 seam |
 | A fragment is preferred to a swap | a gate refusing a genuine match leaves a visible break; a swap is silent |
 
+**FR-8, 2026-12-11.**
+
+| Decision | Reasoning |
+|---|---|
+| **FR-8 takes colour through the data, with no seam** | FR-5's observations already carry the torso colour the composition root measured, so FR-8 opens no frame |
+| **FR-8 works per track, not per player** | FR-5 fragments tracks mid-rally, so section 13's "six tracks near, six far" does not describe its input |
+| Team colours are the pooled per-axis median of the observations in each half's tracks | pooling weights a track by how long it was seen, so players outvote a retriever seen for a second |
+| **One radius, `teams.max_colour_distance`, for team, blend and libero** | a second libero key would be a threshold with nothing separate measured behind it |
+| **A colour near the line between the team colours is a blend, never a libero candidate** | a crop through an opposing body mixes the two jerseys and lands on that line; without this a clip with no libero names a contaminated fragment |
+| **The libero is searched for on the near side only** | the far team's libero reads 21 from ours on rally_0001, inside the radius |
+| **A team colour on the other team's side is refused, not noted** | a player cannot spend half a track across the net and the median ignores a jump. First built as a note; all three tracks it named on rally_0001 were wrong by eye |
+| Confidence is the smallest of separation, near-side coverage and libero clarity | each is a way the answer can be wrong; clarity only counts when a libero is found |
+| The libero is the majority off-line colour on the near side | decided 2026-12-11 by the developer: a stranger seen longer than the libero would win, accepted |
+| Floor wipers labelled with a team are not a concern | decided 2026-12-11 by the developer: they come on only after the rally is over |
+| The tracks file is written by `tools/track_players.py --tracks` | decided 2026-12-11 by the developer over schema 0.3.0 first; no CLI may import FR-5 |
+
 **Section 13's design, 2026-11-30 and 2026-12-02.**
 
 | Decision | Reasoning |
@@ -682,18 +721,16 @@ used to say FR-2's output went to FR-5 with no conversion at all.)
 |---|---|---|
 | **FR-4 confidence never reaches 1.0, and it caps FR-6/7** | every clip after the first | a perfect detection on rally_0001 scores 0.569, because fit agreement is `1 - residual/tolerance` and the court fits at 1.078 px against a 2.5 px tolerance. FR-6/7 takes the minimum, so a calibration **verified by eye to a few pixels reports 0.569** and clears `calibration.min_confidence: 0.5` by 0.07. On clip two any slight degradation reports unresolved for a correct answer, which stalls the corpus. This is on the critical path to everything in section 1's list |
 | **`trackId` is required, so nothing writes `observations`** | the FR-2 → FR-5 handoff, FR-21 | schema 0.3.0 makes it optional, `None` meaning the stage has not run. Backward-compatible: every 0.2.0 file has one, so 0.2.0 stays supported. Needs approving, and needs `--write` on FR-2's CLI |
-| ~~FR-5 swaps identities where near and far players overlap~~ **cross-team swaps closed 2026-12-10** | — | found on all 452 frames, verified by eye at frame 201. FR-5 now refuses a match on torso colour (section 6); at the chosen gate no track holds both teams' readings, and frame 201 holds by eye. This row used to say the design was pending |
 | **FR-5 fragments tracks mid-rally** | stage E, anything after serve receive | the cost of the colour gate: 66 tracks on rally_0001 against 31, all of the extra after frame 120. A USA attacker at the net went through three ids in ten frames. Serve receive is untouched. Rejoining fragments within a team needs something colour cannot give — jersey numbers (stage G) or pose |
 | **Swaps within a team are not addressed** | stage E | two USA players crossing share a colour, so only motion separates them, as before |
 | **A track that starts under overlap locks onto the wrong colour** | FR-5 | its reference is the median of its own readings, so if the first readings come through another body, correct ones are refused until they outnumber them. Nothing claims or tests otherwise |
 | **The clip contains a rally cut at frame 421** | rally clip extraction, FR-1 | the clip extraction tool left 31 frames of the next rally on the end. FR-5 broke every track there, correctly — the implied speeds are 10 to 40 box heights per second. FR-1 does not check for this, and phase correlation cannot see it because the camera does not move. **Decided 2026-12-10: FR-1 will not detect cuts.** FR-5 closing every track at a cut is the accepted behaviour |
-| ~~ultralytics cannot install in `.venv`~~ **closed 2026-12-10** | — | this row used to say `.venv` was an x86_64 Python 3.14 under Rosetta with no torch wheel. `.venv` is now a native arm64 Python 3.12.16 from arm64 Homebrew, with torch 2.15.0, ultralytics 8.4.232, opencv 5.1.0 and numpy 2.5.5. The suite passes in it, with and without OpenCV, and FR-4 → FR-6/7 → FR-2 → FR-5 runs end to end. The old venv is kept as `.venv-x86-backup`, gitignored, and can be deleted |
-| ~~`yolov8m.pt` sits untracked in the repo root~~ **closed 2026-12-10** | — | this row used to say the weights were not gitignored. `.gitignore` now holds `*.pt` and `.venv*/`. The file stays where ultralytics put it |
 | **A player in the air has no court position** | FR-10's features, FR-8 | the setter jump-sets, so the feature that matters most is measured at the one instant the floor homography is least valid: a 0.4 m jump displaces the foot point 2.1-3.0 m. The displacement inverts to a height now that the camera is recovered, so the true ground position is recoverable once a player is known to be airborne. Orientation features are angles and barely care |
 | **The camera recovery is not in the repo** | anything that needs height | focal length, pose and camera height come out of the stored homography in about forty lines of pure Python, with two independent focal estimates agreeing to 2.5% as a self-check. It belongs in `src/calibration` as an extension of FR-6/7, or nowhere |
 | **FR-5 reports confidence but nothing acts on it** | FR-21 | exit code 0 means some track survived, not that the tracks are trustworthy: the stills run exits 0 at confidence 0.0. FR-6/7 has `calibration.min_confidence`; FR-5 has no equivalent. Better set once in the runner for every stage than copied into each |
 | **FR-3, ball detection, deferred** | the set contact moment | YOLO's `sports ball` class finds zero to one per frame across the 20 stills. Nothing in section 13 uses the ball, but RQ1 names ball tracking explicitly and the contact moment has to come from somewhere |
-| **`requirements.txt` declares neither OpenCV nor ultralytics** | a fresh clone, the examiner | still true: the file holds a partial pip freeze — `iniconfig`, `packaging`, `pluggy`, `Pygments`, `pytest` twice, `PyYAML`. This row used to say it had been rewritten; the working copy shows it was not. A fresh clone can run the pure-Python tests and not FR-2 or FR-4 |
+| **`requirements.txt` declares neither OpenCV nor ultralytics** | a fresh clone, the examiner | the file holds a partial pip freeze — `iniconfig`, `packaging`, `pluggy`, `Pygments`, `pytest` twice, `PyYAML`. A fresh clone can run the pure-Python tests and not FR-2 or FR-4. **Left as is by decision, 2026-12-10**; it stays open because the examiner will still hit it. The working set is in `.venv`: Python 3.12, torch 2.15.0, ultralytics 8.4.232, opencv-python 5.1.0, numpy 2.5.5, PyYAML, pytest |
+| **Commit `6e06ca5` has no `Co-Authored-By` trailer** | the methodology chapter, the supervisors' agent condition | `tests/test_track.py` in it was written by the test-author agent (Claude Opus 5.5), which CLAUDE.md requires the commit to record. It is pushed, so amending means rewriting `main`. `AGENTS.md`'s usage log names the commit and the agent, which preserves the evidence without a rewrite |
 | **Model weights are not versioned** | reproducibility, the examiner | `yolov8m.pt` is 52 MB fetched from GitHub at first use, not in git and not pinned. `YoloDetector.describe()` reports the resolved path and size; pinning the ultralytics version in `requirements.txt` and recording a checksum is the rest |
 | **A detected line's extent can run past the corner it defines** | FR-6/7, FR-4 | on rally_0001 the right sideline spans `(1258,702)` to `(1090,244)`, 93 px beyond the far corner at `(1124,337)`. Harmless because corners come from infinite-line intersections and the extension is nearly collinear; a non-collinear one would rotate the sideline and move both corners with nothing reporting it |
 | **Frame decoding is duplicated per component** | nothing yet | `src/court/images.py` and `src/detect/images.py` are near-identical. Decoding knows nothing about courts or players; it is infrastructure, and it belongs in a shared component rather than copied into every stage that needs frames |
@@ -708,9 +745,32 @@ used to say FR-2's output went to FR-5 with no conversion at all.)
 | Bounding-box reference point | FR-2, FR-5 | settled in practice: bottom-centre is projected to court metres, box centre is matched on. The two serve different purposes and both are now in code |
 | Ground-truth representation | evaluation, **and the machine learning** | FR-15 has nothing to compare against and the ML nothing to train on. Likely a `GroundTruthLabel` type; `notation.parse_rotation` is the parser for hand-written labels. Every label is hand-made |
 | `PoseKeypoints.confidences` structure | the pose stage | flat array, not tied to its points. The schema has nowhere to put keypoints at all, so this bumps with whatever else is pending |
+| **The torso band reads the floor under a lunging or crouching body** | FR-5, FR-8 | the band is a fixed fraction of the box, so a wide lunge puts beige floor in it, which reads as yellowish (8, 25). FR-8 refuses these as side conflicts; FR-5 matches on them |
+| **FR-5 still mixes teams in a few tracks** | FR-8, stage E | the colour gate's "0 mixed tracks" was measured by counting clear red and yellow readings. By eye, track 28 holds a Brazil player then a USA player, track 15 a USA player, a Brazil player and the libero, track 55 Brazil then USA. FR-8 calls 15 and 28 blends; 55 reads as no team colour |
+| **FR-2 is not bit-reproducible run to run** | reproducibility, the examiner | the same frames gave 4513 and 4515 detections on two runs, so FR-5 gave 66 and 67 tracks with different ids. Track ids in this file refer to the 66-track run |
+| A track whose median is exactly on the net | FR-8 | gets side `None`: no side conflict check, left out of team colours, coverage and the libero search. Untested and unclaimed |
 
-Closed since the last revision: "who sets `Team.isAnalysed`", the four 0.2.0
-schema bumps, and the origin-corner question.
+Closed since the last revision:
+- **FR-8 choosing the libero by majority**: accepted by decision, 2026-12-11.
+  The libero colour is the pooled median of the near side's off-line colours,
+  so a stranger seen longer than the libero would win; on rally_0001 the libero
+  dominates.
+- **The floor wiper given the near team**: irrelevant by decision, 2026-12-11.
+  Wipers come on only after the rally is over, so they fall outside every window
+  stages C and E look at.
+- **How stage B gets colour**: through the data; FR-8 has no seam.
+- **Cross-team identity swaps in FR-5**, by the colour gate (section 6) —
+  mostly; see "FR-5 still mixes teams" above.
+- **ultralytics could not install in `.venv`**: it is now a native arm64 Python
+  3.12 from arm64 Homebrew. The old x86 venv is kept as `.venv-x86-backup`,
+  gitignored.
+- **`yolov8m.pt` untracked in the root**: `.gitignore` now holds `*.pt` and
+  `.venv*/`.
+- **Whether FR-1 should detect cuts**: no, by decision. The rally cut row above
+  stays as a fact about the reference clip.
+
+Closed earlier: "who sets `Team.isAnalysed`", the four 0.2.0 schema bumps, and
+the origin-corner question.
 
 ---
 
@@ -821,6 +881,9 @@ being asked.
 | 2026-12-10 | **FR-5 rebuilt** from section 6: `src/track/`, `tools/track_players.py`, 111 tests written by the test-author agent, 35 mutations all killed after two survivors were closed. First run on consecutive real frames: 4515 detections, 31 tracks. Found a rally cut at frame 421 and identity swaps in the net cluster. **1127 tests passing** (1097 + 30 skipped without OpenCV), 31 config keys with 6 unset. |
 | 2026-12-10 | **`.venv` rebuilt as native arm64 Python 3.12**; `*.pt` and `.venv*/` gitignored. Decided: FR-1 does not detect cuts; `requirements.txt` stays as is for now. |
 | 2026-12-10 | **FR-5 stops cross-team swaps with a torso-colour gate**, by the developer's decision, reversing "appearance is FR-8's". `src/track/appearance.py` added, 4 config keys. Gate swept 15-40 on all 452 frames and set at 20; frame 201 checked by eye. The cost is fragmentation: 66 tracks. `test_track.py` rewritten by the test-author agent, 199 tests; 29 mutations all killed. **1219 tests passing** (1180 + 39 skipped without OpenCV), 35 config keys with 6 unset. |
+| 2026-12-11 | **Committed and pushed as `6e06ca5`**: FR-2, FR-5 with the colour gate, `tools/`, the working agreement, `AGENTS.md`, this file and the test-author definition, in one commit by the developer. Recorded without the `Co-Authored-By` trailer; see section 7. Full rewrite of this file against that commit: section 2's test table now gives tests and lines separately, `test_config.py` is 96 tests (was recorded as 92) and `src/detect/README.md` 76 lines (was 137). |
+| 2026-12-11 | **`TeamSeparator` implemented (FR-8):** `src/teams/`, 2 config keys (one new, one set), `tools/track_players.py --tracks`. Radius swept 20-35 and set at 25. Every verdict checked on crops from the real frames: the first version's side-disagreement note named three tracks and all three were wrong, so it became a refusal. `tests/test_teams.py` written by the test-author agent, 103 tests; it found a false "no libero" note, now fixed. 37 mutations all killed. **1325 tests passing** (1286 + 39 skipped without OpenCV), 36 config keys with 5 unset. Not committed. |
+| 2026-12-11 | **A mutation run reported false kills**, from stale bytecode; see section 11. FR-5's 29 mutations rerun with bytecode off: all still killed. |
 
 ---
 
@@ -931,6 +994,18 @@ the reason while still producing the wrong answer, which is the behaviour wanted
 after the fix it reports six correct identities and a worst margin of 0.00
 against a median of 1.00, which is why both numbers are reported.
 
+### 2026-12-11: a mutation harness can lie
+
+Mutating a file and restoring it within the same second, at the same size,
+leaves Python's bytecode cache holding the mutant: the `.pyc` is validated by
+source mtime and size only. In FR-8's run one same-size mutation stayed live
+after its restore, and the three mutations after it were reported killed by
+*its* failure, not their own. Caught because the full suite failed afterwards
+on a file that matched its backup byte for byte. **Run mutations with
+`python -B` and `PYTHONDONTWRITEBYTECODE=1`**, and check the passed count that
+precedes the failure: three different mutations all failing after exactly 30
+passes was the tell.
+
 ### The remote is a separate claim
 
 A status in this file is a claim about the working copy. The remote is a claim
@@ -986,6 +1061,15 @@ does not report.
 comment says why. Reversing it changes no count but makes every rejection reason
 wrong, which no test can see as a failure — only the printed counts show it.
 
+**`src/teams/separator.py`, three places.**
+
+1. `_assign` checks the side conflict only after a team colour is found. Move it
+   first and a blend on the wrong side reports a conflict instead of a blend.
+2. `_find_libero` takes candidates with reason `NO_TEAM_COLOUR` only. Widen it to
+   blends and a clip without a libero names a contaminated fragment.
+3. `_pooled` pools every observation, not one colour per track. Changing it
+   makes a retriever seen for a second count as much as a player seen all rally.
+
 **Thresholds tuned against one clip.** Every set `clip.*`, `court.*`,
 `detector.*`, `track.*` and `calibration.*` value comes from rally_0001.
 `court.max_fit_residual_pixels` is the one to watch: 2.5 px accepts the real
@@ -1034,29 +1118,32 @@ gives the per-axis median, which is what stage C and FR-9 want.
 
 Rebuilt 2026-12-10 and run on all 452 frames of rally_0001. With the colour
 gate: 66 tracks, 61 closed stale, 7398 pairs refused on colour. The near-side
-players hold their identities through serve receive, checked on the overlay;
-no track crosses teams at the net, and tracks fragment there instead. See
-section 7.
+players hold their identities through serve receive, checked on the overlay,
+and tracks fragment at the net. A few tracks still hold players of both teams;
+this paragraph used to say none did. See section 7.
 
-### Stage B — sides, the analysed team and the libero (`src/teams`, FR-8) — NEXT
+### Stage B — sides, the analysed team and the libero (`src/teams`, FR-8) — DONE
 
-Six tracks near, six far, separated by jersey colour. The analysed team is the
-near, receiving side, resolved by court position rather than configured.
+Built 2026-12-11. Per track rather than "six tracks near, six far", which is
+what this section used to say: FR-5 fragments tracks mid-rally, so FR-8 judges
+each track by its median torso colour, which arrives through FR-5's data. The
+team colours are anchored by the halves the tracks stand in; the analysed team
+is the near, receiving side, resolved by court position rather than configured.
 
-Self-check, free from the section 1 constraint: no near-side player is behind
-the near baseline at serve contact. A near track that is reports as a
-mis-assigned track, a substitute or a coach.
+The **libero** is not "the one of six furthest from the other five by more than
+`teams.libero_colour_distance`", as this used to say, but the near-side tracks
+whose colour lies off the line between the two team colours and within
+`teams.max_colour_distance` of their pooled median. A colour on that line is a
+blend read through an opposing body at the net and is never a candidate. With no
+libero found, stage E runs on convergence alone.
 
-The same colour analysis finds the **libero** among the analysed six: the one
-whose jersey colour is furthest from the other five, by more than
-`teams.libero_colour_distance`. Below that margin no libero is reported and
-stage E runs on convergence alone.
+On rally_0001: team colours (37, 11) and (-5, 37); libero (7, -22) on tracks 2,
+25, 46 and 62, all #22 in blue by eye; 22 near and 23 far tracks, of which one
+near track is wrong (the floor wiper, see section 7); confidence 0.877.
 
-Torso colour is already measured, by `src/track/appearance.py` for FR-5, and the
-measured values show the split: near (38, 11), far (-5, 37), libero (6, -22) in
-CIELAB (a*, b*). Stage B cannot import it (NFR-R6), so it either gets the colour
-through the data or keeps its own seam. (This paragraph used to say all pixel
-reading lives in this component.)
+The self-check "no near-side player behind the near baseline at serve contact"
+needs serve contact, so it moves to stage C. FR-8 has its own position check
+instead: a team colour whose track's median lies on the other side is refused.
 
 FR-2's note applies directly: one frame of rally_0001 yields seven people on the
 near side, and only colour tells a ball retriever from a player.

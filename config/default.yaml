@@ -116,8 +116,17 @@ track:
   torso_width_fraction: 0.5
 
 teams:
-  # Tracks with fewer observations than this are not assigned a side.
-  min_track_observations: null
+  # Tracks with fewer observations than this are not assigned a side. Starting
+  # value, one clip: on rally_0001 the four tracks below it (3-8 observations)
+  # are all net fragments or blends, and 10 is a third of a second at 30 fps.
+  min_track_observations: 10
+  # How far, in CIELAB (a*, b*), a track's median torso colour may lie from a
+  # team's colour and still wear it; also the reach that marks a blend and the
+  # libero. Measured 2026-12-11 on rally_0001's FR-5 tracks: team colours (37, 11)
+  # and (-5, 37), 49.4 apart, so 25 is the largest radius reaching only one.
+  # At 20, three long USA tracks (22-24 from the near colour) go unassigned; at
+  # 27.5 the net blends (15, 28) are given a team.
+  max_colour_distance: 25.0
 
 rotation:
   # Frames from the clip start used to take each track's reference position.

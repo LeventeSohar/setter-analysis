@@ -6,8 +6,9 @@ FR-5's CLI reads a detections file because no CLI may import another stage
 is the tool that writes one: it calibrates from stills with FR-4 and FR-6/7,
 detects players on consecutive frames with FR-2, and writes what FR-5 needs.
 
-With ``--overlay`` it also runs FR-5 and draws every track's id and trail onto a
-grid of frames. Like ``overlay_court.py`` this exists because a plausible number
+With ``--tracks`` it also runs FR-5 and writes a tracks file for FR-8, whose CLI
+cannot import FR-5 either. With ``--overlay`` it runs FR-5 and draws every
+track's id and trail onto a grid of frames. Like ``overlay_court.py`` this exists because a plausible number
 is not a check: a track that swaps players mid-clip reports the same counts as
 one that does not, and only the picture shows which.
 
@@ -18,7 +19,7 @@ Usage::
 
     python -m tools.track_players data/frames/rally_0001_all/f00*.png \\
         --calibration-frames data/frames/rally_0001_f*.png \\
-        --output detections.json --overlay tracks.png
+        --output detections.json --tracks tracks.json --overlay tracks.png
 """
 
 from __future__ import annotations
@@ -101,6 +102,25 @@ def detect(paths: Sequence[Path], first_index: int, transform, config, batch: in
     return records
 
 
+def write_tracks(result, output: Path) -> None:
+    """Write FR-5's tracks as the tracks file FR-8's CLI reads."""
+    tracks = [
+        {
+            "trackId": track.track_id,
+            "observations": [
+                {
+                    "frameIndex": observation.frame_index,
+                    "courtPosition": observation.court_position.to_dict(),
+                    "appearance": list(observation.appearance),
+                }
+                for observation in track.observations
+            ],
+        }
+        for track in result.tracks
+    ]
+    output.write_text(json.dumps({"tracks": tracks}))
+
+
 def draw(paths: Sequence[Path], first_index: int, result, every: int, output: Path) -> None:
     """Draw each track's box, id and trail on a grid of frames and save it."""
     import cv2
@@ -161,6 +181,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
     parser.add_argument("--output", type=Path, default=Path("detections.json"))
     parser.add_argument("--batch", type=int, default=50)
+    parser.add_argument("--tracks", type=Path, default=None, help="write FR-5's tracks for FR-8")
     parser.add_argument("--overlay", type=Path, default=None)
     parser.add_argument("--every", type=int, default=15, help="frames between overlay tiles")
     arguments = parser.parse_args(argv)
@@ -182,17 +203,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     arguments.output.write_text(json.dumps({"frames": frames, "detections": detections}))
     print(f"FR-2: {len(detections)} detections over {len(frames)} frames; wrote {arguments.output}")
 
-    if arguments.overlay is not None:
+    if arguments.tracks is not None or arguments.overlay is not None:
         from src.track.cli import read_detections
         from src.track.tracker import PlayerTracker
 
-        # Read back what was written, so the overlay shows exactly what FR-5's
-        # own CLI would track from the same file.
+        # Read back what was written, so the tracks are exactly what FR-5's own
+        # CLI would produce from the same file.
         result = PlayerTracker(config).track(*read_detections(arguments.output))
         for note in result.notes:
             print(f"FR-5: {note}")
-        draw(arguments.frames, arguments.first_index, result, arguments.every, arguments.overlay)
-        print(f"wrote {arguments.overlay}")
+        if arguments.tracks is not None:
+            write_tracks(result, arguments.tracks)
+            print(f"FR-5: {len(result.tracks)} tracks; wrote {arguments.tracks}")
+        if arguments.overlay is not None:
+            draw(arguments.frames, arguments.first_index, result, arguments.every, arguments.overlay)
+            print(f"wrote {arguments.overlay}")
     return 0
 
 

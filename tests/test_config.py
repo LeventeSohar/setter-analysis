@@ -53,6 +53,8 @@ EXPECTED_SET_VALUES = {
     "track.torso_top_fraction": 0.2,
     "track.torso_bottom_fraction": 0.5,
     "track.torso_width_fraction": 0.5,
+    "teams.min_track_observations": 10,
+    "teams.max_colour_distance": 25.0,
 }
 EXPECTED_UNSET_KEYS = (
     "detector.crop_margin",
@@ -60,7 +62,6 @@ EXPECTED_UNSET_KEYS = (
     "sampling.set_window",
     "sampling.stride",
     "setter.ambiguity_margin",
-    "teams.min_track_observations",
 )
 
 
