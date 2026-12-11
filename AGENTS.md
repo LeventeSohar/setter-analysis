@@ -1,0 +1,108 @@
+# Agents used in this project
+
+Approved by the supervisors on 2026-11-30, **on the condition that each agent
+is documented and the reason for using it is argued**. This file is that
+documentation. It is committed and version-controlled so that what was
+instructed is inspectable and dated, and it is the source for the methodology
+chapter's appendix.
+
+> **Note on how this file is loaded.** Claude Code reads `AGENTS.md` as project
+> instructions only when there is no `CLAUDE.md`. This repository has one, so
+> `CLAUDE.md` is the operative file and this is a record, not a set of
+> instructions. Keeping them separate is deliberate: the working agreement
+> changes often, the methodology record should not.
+
+## Why agents at all
+
+The argument is not speed. It is that two of the three jobs below are **checks
+on work that has already been done**, and a check is worth more when it is made
+by something that did not do the work. A test written by whoever argued for the
+design tends to agree with the design; an audit of a document run by whoever
+wrote the document tends to confirm it. A subagent starts with no memory of the
+conversation that produced the code, which is the property being used.
+
+The third is a scaffolder, and that one *is* just speed.
+
+Every one of them produces work that is checked by something mechanical, never
+accepted because an agent said so.
+
+## `test-author`
+
+**Definition:** `.claude/agents/test-author.md`, committed.
+
+**Job.** Given one source module and the repository's conventions, write its
+test file, run it, and propose the mutations that would prove each test can
+fail.
+
+**Why.** The conventions this repo tests by — a `StubConfig` with no defaults,
+optional dependencies through a fixture, assertions on messages rather than
+exception types — are mechanical and repetitive, and getting one wrong is
+invisible until something else breaks. Writing them from the module rather than
+from the design conversation is the point, not a limitation.
+
+**How its output is checked.** Every generated test is checked to fail when the
+behaviour it describes is broken. A test that cannot be made to fail is
+deleted. The agent proposes the mutations but does not apply them: it writes
+only under `tests/`, and the mutation pass is run by the main session with git
+as the safety net. On 2026-12-06 one of five mutations survived in work done by
+hand, and the survivor was the only one that mattered — reversing the
+lineup-to-slot mapping, which swaps every outside hitter with every middle and
+which no structural test could see.
+
+## `context-auditor`
+
+**Status:** approved, not yet written.
+
+**Job.** Clone the repository fresh, run the suite, and diff the result against
+every claim in `CONTEXT.md`.
+
+**Why.** Three audits have been done by hand — 2026-11-24, 2026-12-06 and
+2026-12-07 — and each found something. The third found seven false claims in
+both directions: work recorded as done that was not, and work done that was
+recorded as pending. `tests/test_conventions.py` now asserts the mechanical
+NFRs on every run, which is stronger than an agent because it is deterministic
+and needs nobody present. What it cannot see is the claims in `CONTEXT.md`
+itself: stage states, test counts, whether a config key recorded as added
+exists. All four of 2026-12-07's numeric findings were of that kind.
+
+**How its output is checked.** It asserts nothing of its own. Its output is a
+diff between a fresh clone and a document, so every line of it is checkable
+against the clone.
+
+## `stage-scaffolder`
+
+**Status:** approved, not yet written.
+
+**Job.** Create a new component's skeleton to the established pattern:
+`__init__.py` exporting the stage and its vocabulary, `__main__.py`, a `cli.py`
+composition root, an empty README, and the test file's imports.
+
+**Why.** The pattern is fixed and copying it by hand is where the mistakes go —
+a component whose `cli.py` imported another stage, a test file that imported a
+seam at module level. Both were caught by `tests/test_conventions.py`, which is
+the real defence; the scaffolder just makes them rarer.
+
+**How its output is checked.** It produces structure and no logic, so there is
+nothing to be wrong beyond what the conventions tests already assert.
+
+## Conditions, from the approval
+
+- The agent definitions and this file are committed and version-controlled, so
+  what was instructed is inspectable and dated.
+- The methodology chapter describes each agent, argues why it was used, and
+  names the model and version, with the definition files in an appendix.
+- Any artefact produced with an agent is recorded as such. A `Co-Authored-By`
+  trailer on the commits does this at commit granularity, dated and queryable
+  with `git log`, which is stronger than a paragraph. The trailer names the
+  model actually used.
+- Test counts and results quoted anywhere come from pytest's output, never from
+  memory — section 11's rule, applied to the thesis as well as to CONTEXT.md.
+
+## Record of use
+
+Fill this in as you go; it is what the appendix is built from.
+
+| Date | Agent | Model | What it produced | Commit |
+|---|---|---|---|---|
+| 2026-12-10 | test-author (run as a general-purpose agent given `.claude/agents/test-author.md`, because the definition was moved into place after the session started) | Claude Opus 5.5 | `tests/test_track.py`, 110 tests and a 54-row mutation list. The main session fixed one test whose geometry did not produce the case its comment described, and added one test, after two mutations survived | not yet committed |
+| 2026-12-10 | test-author (again run as a general-purpose agent given `.claude/agents/test-author.md`) | Claude Opus 5.5 | `tests/test_track.py` rewritten for the colour gate and `src/track/appearance.py`: 199 tests, a 26-row mutation list, and five source findings. The main session ran 29 mutations, all killed, and changed no test | not yet committed |

@@ -1,0 +1,200 @@
+"""
+Run FR-2 on consecutive frames, write a detections file for FR-5, and draw it.
+
+FR-5's CLI reads a detections file because no CLI may import another stage
+(NFR-R6) and the dataset schema cannot yet hold an untracked observation. This
+is the tool that writes one: it calibrates from stills with FR-4 and FR-6/7,
+detects players on consecutive frames with FR-2, and writes what FR-5 needs.
+
+With ``--overlay`` it also runs FR-5 and draws every track's id and trail onto a
+grid of frames. Like ``overlay_court.py`` this exists because a plausible number
+is not a check: a track that swaps players mid-clip reports the same counts as
+one that does not, and only the picture shows which.
+
+This is a tool, not a stage: ``tools/`` is the one place allowed to import two
+stages at once, standing in for the runner (FR-21).
+
+Usage::
+
+    python -m tools.track_players data/frames/rally_0001_all/f00*.png \\
+        --calibration-frames data/frames/rally_0001_f*.png \\
+        --output detections.json --overlay tracks.png
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Optional, Sequence
+
+from src.config.loader import DEFAULT_CONFIG_PATH, load_config
+from src.courtmodel.model import CourtModel
+from tools.overlay_court import boundary_from_detection, checks_from_detection
+
+# One colour per track id, cycled. BGR, as OpenCV draws.
+TRACK_COLOURS = (
+    (0, 0, 255), (0, 200, 0), (255, 80, 0), (0, 220, 255), (255, 0, 255),
+    (255, 255, 0), (0, 128, 255), (128, 0, 255), (255, 128, 128), (128, 255, 128),
+    (40, 40, 160), (160, 160, 40),
+)
+TILES_ACROSS = 3
+TILE_SCALE = 0.5
+
+
+def calibrate(paths: Sequence[Path], config, court: CourtModel) -> Optional[list[list[float]]]:
+    """Return FR-6/7's image-to-court transform from stills, or None."""
+    from src.calibration.calibration import CourtCalibration
+    from src.court.detector import CourtDetector
+    from src.court.images import load_frames
+
+    images, size = load_frames(paths)
+    detection = CourtDetector(config, court=court).detect(images, size)
+    boundary = boundary_from_detection(detection)
+    if boundary is None:
+        print("error: a bounding line is missing, so there is no homography")
+        return None
+    result = CourtCalibration(config, court=court).calibrate(
+        boundary,
+        checks=checks_from_detection(detection, court),
+        detection_confidence=detection.confidence,
+    )
+    print(f"FR-6/7: resolved {result.is_resolved}, confidence {result.confidence:.3f}")
+    return result.transform if result.is_resolved else None
+
+
+def detect(paths: Sequence[Path], first_index: int, transform, config, batch: int) -> list[dict]:
+    """Run FR-2 over the frames in batches, so a long clip does not sit in memory,
+    and measure each detection's torso colour from the frame it was found in.
+
+    Returns the detections file's records. The colour is measured here because
+    this is where the frames are already loaded; FR-5's CLI opens no frames.
+    """
+    from src.detect.detector import PlayerDetector
+    from src.detect.images import load_frames
+    from src.detect.yolo import YoloDetector
+    from src.track.appearance import TorsoColour
+
+    stage = PlayerDetector(config)
+    engine = YoloDetector(confidence=stage.confidence_threshold)
+    colour = TorsoColour(config)
+    records = []
+    for start in range(0, len(paths), batch):
+        chunk = paths[start:start + batch]
+        images = load_frames(chunk)
+        result = stage.detect(
+            images,
+            transform,
+            detector=engine,
+            frame_indices=[first_index + start + offset for offset in range(len(chunk))],
+        )
+        for d in result.detections:
+            image = images[d.frame_index - first_index - start]
+            records.append({
+                "frameIndex": d.frame_index,
+                "box": d.box.to_dict(),
+                "courtPosition": d.court_position.to_dict(),
+                "confidence": d.confidence,
+                "appearance": list(colour.measure(image, d.box)),
+            })
+    return records
+
+
+def draw(paths: Sequence[Path], first_index: int, result, every: int, output: Path) -> None:
+    """Draw each track's box, id and trail on a grid of frames and save it."""
+    import cv2
+    import numpy
+
+    tiles = []
+    for offset in range(0, len(paths), every):
+        frame_index = first_index + offset
+        canvas = cv2.imread(str(paths[offset]))
+        for track in result.tracks:
+            colour = TRACK_COLOURS[(track.track_id - 1) % len(TRACK_COLOURS)]
+            trail = [o for o in track.observations if o.frame_index <= frame_index]
+            for before, after in zip(trail, trail[1:]):
+                cv2.line(
+                    canvas,
+                    (int(before.centre.x), int(before.box.y + before.box.height)),
+                    (int(after.centre.x), int(after.box.y + after.box.height)),
+                    colour,
+                    2,
+                )
+            now = [o for o in trail if o.frame_index == frame_index]
+            for observation in now:
+                box = observation.box
+                cv2.rectangle(
+                    canvas,
+                    (int(box.x), int(box.y)),
+                    (int(box.x + box.width), int(box.y + box.height)),
+                    colour,
+                    2,
+                )
+                cv2.putText(
+                    canvas, str(track.track_id), (int(box.x), int(box.y) - 6),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.9, colour, 2, cv2.LINE_AA,
+                )
+        cv2.putText(
+            canvas, f"frame {frame_index}", (20, 40),
+            cv2.FONT_HERSHEY_SIMPLEX, 1.2, (255, 255, 255), 3, cv2.LINE_AA,
+        )
+        tiles.append(cv2.resize(canvas, None, fx=TILE_SCALE, fy=TILE_SCALE))
+
+    blank = numpy.zeros_like(tiles[0])
+    while len(tiles) % TILES_ACROSS:
+        tiles.append(blank)
+    rows = [
+        numpy.hstack(tiles[start:start + TILES_ACROSS])
+        for start in range(0, len(tiles), TILES_ACROSS)
+    ]
+    cv2.imwrite(str(output), numpy.vstack(rows))
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    """Calibrate, detect, write the detections file, and optionally draw tracks."""
+    parser = argparse.ArgumentParser(prog="python -m tools.track_players")
+    parser.add_argument("frames", type=Path, nargs="+", help="consecutive frames, in order")
+    parser.add_argument("--calibration-frames", type=Path, nargs="+", required=True)
+    parser.add_argument("--first-index", type=int, default=0, help="clip index of the first frame")
+    parser.add_argument("--frame-rate", type=float, default=30.0)
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
+    parser.add_argument("--output", type=Path, default=Path("detections.json"))
+    parser.add_argument("--batch", type=int, default=50)
+    parser.add_argument("--overlay", type=Path, default=None)
+    parser.add_argument("--every", type=int, default=15, help="frames between overlay tiles")
+    arguments = parser.parse_args(argv)
+
+    config = load_config(arguments.config)
+    court = CourtModel()
+    transform = calibrate(arguments.calibration_frames, config, court)
+    if transform is None:
+        return 1
+
+    detections = detect(
+        arguments.frames, arguments.first_index, transform, config, arguments.batch
+    )
+    frames = [
+        {"index": arguments.first_index + offset,
+         "timestamp": (arguments.first_index + offset) / arguments.frame_rate}
+        for offset in range(len(arguments.frames))
+    ]
+    arguments.output.write_text(json.dumps({"frames": frames, "detections": detections}))
+    print(f"FR-2: {len(detections)} detections over {len(frames)} frames; wrote {arguments.output}")
+
+    if arguments.overlay is not None:
+        from src.track.cli import read_detections
+        from src.track.tracker import PlayerTracker
+
+        # Read back what was written, so the overlay shows exactly what FR-5's
+        # own CLI would track from the same file.
+        result = PlayerTracker(config).track(*read_detections(arguments.output))
+        for note in result.notes:
+            print(f"FR-5: {note}")
+        draw(arguments.frames, arguments.first_index, result, arguments.every, arguments.overlay)
+        print(f"wrote {arguments.overlay}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

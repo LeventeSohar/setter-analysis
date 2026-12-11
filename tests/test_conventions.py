@@ -59,11 +59,19 @@ HEAVY_DEPENDENCIES = {
             "src/clip/source.py",
             "src/court/hough.py",
             "src/court/images.py",
-            "src/teams/appearance.py",
+            "src/detect/images.py",
+            "src/track/appearance.py",
         }
     ),
     "yaml": frozenset({"src/config/loader.py"}),
-    "numpy": frozenset({"src/clip/source.py", "src/court/hough.py", "src/teams/appearance.py"}),
+    "numpy": frozenset(
+        {
+            "src/clip/source.py",
+            "src/court/hough.py",
+            "src/detect/images.py",
+            "src/track/appearance.py",
+        }
+    ),
 }
 
 # --- Recorded debts ---------------------------------------------------------
@@ -532,6 +540,48 @@ def test_optional_dependencies_are_requested_inside_a_fixture() -> None:
     assert not offenders, (
         f"an optional dependency is requested at module level at {offenders}; "
         f"request it through a fixture instead"
+    )
+
+
+def test_the_whole_suite_collects_without_opencv() -> None:
+    """NFR-R8 at the level that keeps breaking: collection, not execution.
+
+    A test module that imports a seam at module level fails to COLLECT without
+    OpenCV and takes every test in that file with it, including the ones that
+    needed no OpenCV at all. It has now happened twice:
+
+    - 2026-11-25, `test_clip.py`, via a module-level `importorskip`
+    - 2026-12-07, `test_court_images.py`, via a plain
+      `from src.court.images import ...` — and `src.court.images` is a seam, so
+      that one line pulled in cv2
+
+    The second slipped past every static check in this file, because a plain
+    import of a project module is exactly what every other test file does. The
+    only thing that sees it is running collection with the library blocked,
+    which is what the 2026-11-25 entry in CONTEXT.md section 11 did by hand.
+    """
+    probe = (
+        "import sys\n"
+        "class Blocker:\n"
+        "    def find_spec(self, fullname, path=None, target=None):\n"
+        "        if fullname.split('.')[0] == 'cv2':\n"
+        "            raise ImportError('cv2 is blocked for this check')\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, Blocker())\n"
+        "import pytest\n"
+        "raise SystemExit(pytest.main("
+        "['--collect-only', '-q', '-p', 'no:cacheprovider', 'tests']))\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, (
+        "the suite does not collect without OpenCV, so at least one test file "
+        "reaches a heavy dependency at import time and every test in it is "
+        f"lost:\n{result.stdout.strip()[-800:]}"
     )
 
 

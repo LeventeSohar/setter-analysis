@@ -47,11 +47,23 @@ court:
   hough_max_gap_pixels: 12
 
 detector:
-  # Minimum YOLO class confidence for a player or ball box to be kept.
-  confidence: null
-  # Boxes shorter than this many pixels are discarded as noise.
-  min_box_height: null
-  # Pixels added around a box before a crop is passed to a later stage.
+  # Minimum YOLO class confidence for a box to be considered at all. Low on
+  # purpose: measured on the reference clip, real court players score as low
+  # as 0.38 while spectators reach 0.60, so confidence cannot separate them
+  # and court position has to. Starting value, one clip.
+  confidence: 0.2
+  # A person shorter than this in the frame is not on the court. The camera is
+  # low, so a player's height in pixels barely changes with depth — measured
+  # 185 to 297 px right across the court — while background people measure 55
+  # to 166 px. Resolution-dependent; see CONTEXT.md section 12.
+  min_box_height_pixels: 150
+  # How far outside the court, in metres, a player's feet may land and still
+  # count. Players step out, servers stand behind the baseline, and a passer
+  # digging a wide ball ends up in the free zone. In metres so it means the
+  # same at both ends of the court, which a pixel margin would not.
+  court_margin_metres: 2.0
+  # Pixels added around a box before a crop is passed to pose estimation.
+  # Unset: nothing crops yet.
   crop_margin: null
 
 sampling:
@@ -67,6 +79,41 @@ calibration:
   min_confidence: 0.5
 
   max_check_error_metres: 0.5
+
+track:
+  # Fastest a player's box centre may move, in box heights per second. Box
+  # height and pixel displacement both scale as one over distance, so the unit
+  # means the same at both ends of the court. Measured on all 452 consecutive
+  # frames of rally_0001: 4333 unambiguous frame-to-frame steps, median 0.23,
+  # p99 2.77, p99.9 4.72, max 7.01. Starting value, one clip.
+  max_speed_box_heights_per_second: 8.0
+  # Observations before a track counts as a player rather than noise. On
+  # rally_0001, 3 discards 2 of 4515 detections; 2 discards the same, 5
+  # discards 8. Starting value, one clip.
+  min_confirm_observations: 3
+  # Longest a track may go unseen before it is closed. The gate grows with
+  # time unseen — 4 box heights at 0.5 s, 8 at 1.0 s, wider than a half
+  # court — so a longer value bridges more gaps by letting a lost track adopt
+  # anyone. A fragment is recoverable by appearance (FR-8); a swap is not.
+  # Measured gaps inside tracks on rally_0001: mostly 1 to 4 frames, rarely up
+  # to 14. Starting value, one clip.
+  max_missing_seconds: 0.5
+  # Furthest a detection's torso colour (CIELAB a*, b*) may lie from a track's
+  # reference, the median of every colour the track was matched with. On
+  # rally_0001 the team medians are 50 apart: near (38, 11), far (-5, 37). One
+  # player's own colour in serve receive lies a median 2.1 from his reference,
+  # 14 at p95 and 41 at p99 — the tail is readings through an overlapping body.
+  # Swept 15-40 against no gate: at 20 no track holds 3 or more clearly-red and
+  # 3 or more clearly-yellow readings (no gate: 7; 25: 2); the cost is 66
+  # tracks against 31, all of the extra fragmentation after frame 120, so the
+  # serve-receive formation is untouched. Starting value, one clip.
+  max_colour_distance: 20.0
+  # The torso crop the colour is read from, as fractions of the box: rows from
+  # top to bottom fraction of its height, and the middle width fraction of its
+  # width, which keeps arms and background out. Starting values, one clip.
+  torso_top_fraction: 0.2
+  torso_bottom_fraction: 0.5
+  torso_width_fraction: 0.5
 
 teams:
   # Tracks with fewer observations than this are not assigned a side.
