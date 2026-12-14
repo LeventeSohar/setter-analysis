@@ -42,9 +42,11 @@ was lost, while a front-row player stands at the setting position.
 So when the setting position decides with a serve contact, every other track
 of the analysed side is checked, whatever its id: one that starts behind the
 attack line after contact and closes on the net by more than
-``setter.ambiguity_margin`` vetoes the answer, which reports unresolved naming
-it. It never names anyone, so convergence still only chooses between the
+``setter.min_runner_close_metres`` vetoes the answer, which reports unresolved
+naming it. It never names anyone, so convergence still only chooses between the
 libero's two candidates. On rally_0001 the largest such fall is 0.22 m (#17).
+The runner's close has its own key, apart from ``setter.ambiguity_margin``: one
+compares two candidates' falls, the other judges one track's run.
 
 The fall is measured towards the setting zone, not the net. A front-row setter
 slides along the net to the setting position, which net distance cannot see
@@ -102,6 +104,7 @@ from src.dataset.schema import CourtSide, Dataset, Player, PlayerRole, Point
 CONFIG_KEY_CONVERGENCE_WINDOW = "setter.convergence_window_seconds"
 CONFIG_KEY_SETTING_ZONE_RADIUS = "setter.setting_zone_radius"
 CONFIG_KEY_AMBIGUITY_MARGIN = "setter.ambiguity_margin"
+CONFIG_KEY_MIN_RUNNER_CLOSE = "setter.min_runner_close_metres"
 
 
 class SetterError(Exception):
@@ -195,6 +198,7 @@ class SetterIdentifier:
         self._window_seconds = _read_number(config, CONFIG_KEY_CONVERGENCE_WINDOW)
         self._radius = _read_number(config, CONFIG_KEY_SETTING_ZONE_RADIUS)
         self._margin = _read_number(config, CONFIG_KEY_AMBIGUITY_MARGIN)
+        self._runner_close = _read_number(config, CONFIG_KEY_MIN_RUNNER_CLOSE)
 
     @property
     def court(self) -> CourtModel:
@@ -385,7 +389,7 @@ class SetterIdentifier:
         libero's, who can never be the setter. The losing candidate is looked
         at too: closing from the back row, it is the run this check is for. One
         whose first half's median position is behind the attack line and whose
-        distance to the net falls by more than ``setter.ambiguity_margin``
+        distance to the net falls by more than ``setter.min_runner_close_metres``
         between its halves' medians is a runner. It vetoes; it never names.
 
         Empty without a serve contact, because ``window.after`` is then empty:
@@ -412,7 +416,7 @@ class SetterIdentifier:
                 continue
             start = _net_distance(self._court, early)
             fall = start - _net_distance(self._court, [o.court_position for o in after[half:]])
-            if fall > self._margin:
+            if fall > self._runner_close:
                 runners.append((player.track_id, start, fall))
         return runners
 

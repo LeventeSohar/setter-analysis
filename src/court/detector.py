@@ -29,6 +29,16 @@ is identical in all of them. A line that appears in most frames is structure;
 one that appears in a few is a limb. This is the settled "detect the court
 once per clip" decision finally being used for something.
 
+**A camera fit alone can be fooled, so it is checked twice more.** With a
+dozen horizontals in the band — the net's tape and edge, the banner, the floor
+arrows — some wrong set of four or five fits one camera by chance, and on the
+second clip (rally_0011) one did at higher confidence than the true court. So a
+cross line must also span the court: it must cover most of the width between
+the side lines at its row, and must not run past both of them, as the net and
+the banner do. And the frames are classified again as two interleaved halves;
+if either half labels the court differently, the detection is refused, because
+a labelling that changes with the sample is not a property of the court.
+
 Detecting the candidates is not done here. ``CourtDetector`` talks to a
 ``LineDetector`` Protocol and ``src.court.hough`` holds the one OpenCV
 implementation, the same seam ``src/clip`` uses and for the same reason: the
@@ -38,6 +48,7 @@ OpenCV, no image and no numpy.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from dataclasses import dataclass, field
 from itertools import combinations
@@ -53,6 +64,9 @@ CONFIG_KEY_MIN_SIDE_ANGLE = "court.min_side_angle_degrees"
 CONFIG_KEY_MERGE_TOLERANCE = "court.merge_tolerance_pixels"
 CONFIG_KEY_MIN_FRAME_SUPPORT = "court.min_frame_support"
 CONFIG_KEY_MAX_FIT_RESIDUAL = "court.max_fit_residual_pixels"
+CONFIG_KEY_MIN_COVERAGE = "court.min_cross_line_coverage_fraction"
+CONFIG_KEY_MAX_OVERHANG = "court.max_cross_line_overhang_fraction"
+CONFIG_KEY_MAX_DISAGREEMENT = "court.max_sample_disagreement_pixels"
 
 # A model with three parameters needs four observations before a residual can
 # mean anything: with three it passes through every point by construction.
@@ -212,6 +226,46 @@ class CourtDetection:
         return self.model.image_y(model.line_distance(court_line))
 
 
+def _read_number(config: ConfigLike, key: str) -> float:
+    """Read one finite number, turning any failure into this stage's error.
+
+    A boolean is refused although Python counts it as a number: ``true`` in
+    the file would otherwise read as 1.0. Ranges are each key's own business
+    and are checked by the caller.
+    """
+    try:
+        value = config.get(key)
+    except Exception as error:
+        raise CourtError(f"{key} is not available: {error}") from error
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise CourtError(f"{key} must be a number, got {value!r}")
+    if not math.isfinite(value):
+        raise CourtError(f"{key} must be a finite number, got {value!r}")
+    return float(value)
+
+
+def _column_at(segment: LineSegment, row: float) -> float:
+    """Return the image column where a segment's line crosses a row."""
+    dy = segment.end.y - segment.start.y
+    if dy == 0.0:
+        return segment.start.x
+    return segment.start.x + (segment.end.x - segment.start.x) * (row - segment.start.y) / dy
+
+
+def _centre_position(segment: LineSegment, size: Size) -> float:
+    """Return where a line crosses the frame's centre, as one number.
+
+    A cross line's row at the centre column; a side line's column at the
+    centre row. The spanning segment's ends move with occlusion, so its ends
+    are not compared; where the line it lies on crosses the centre does not.
+    """
+    dx = segment.end.x - segment.start.x
+    dy = segment.end.y - segment.start.y
+    if abs(dx) >= abs(dy):
+        return segment.start.y + dy * (size.width / 2.0 - segment.start.x) / dx
+    return _column_at(segment, size.height / 2.0)
+
+
 def _unresolved(note: str, rejected: Sequence[LineSegment] = ()) -> CourtDetection:
     """Return a detection reporting that no court could be recovered."""
     return CourtDetection(rejected=tuple(rejected), notes=(note,))
@@ -228,12 +282,15 @@ class CourtDetector:
     ) -> None:
         """Read every threshold up front so an unset key fails here, not mid-clip."""
         self._court = CourtModel() if court is None else court
-        self._min_length_fraction = float(config.get(CONFIG_KEY_MIN_LINE_LENGTH))
-        self._max_cross_angle = float(config.get(CONFIG_KEY_MAX_CROSS_ANGLE))
-        self._min_side_angle = float(config.get(CONFIG_KEY_MIN_SIDE_ANGLE))
-        self._merge_tolerance = float(config.get(CONFIG_KEY_MERGE_TOLERANCE))
-        self._min_support = float(config.get(CONFIG_KEY_MIN_FRAME_SUPPORT))
-        self._max_residual = float(config.get(CONFIG_KEY_MAX_FIT_RESIDUAL))
+        self._min_length_fraction = _read_number(config, CONFIG_KEY_MIN_LINE_LENGTH)
+        self._max_cross_angle = _read_number(config, CONFIG_KEY_MAX_CROSS_ANGLE)
+        self._min_side_angle = _read_number(config, CONFIG_KEY_MIN_SIDE_ANGLE)
+        self._merge_tolerance = _read_number(config, CONFIG_KEY_MERGE_TOLERANCE)
+        self._min_support = _read_number(config, CONFIG_KEY_MIN_FRAME_SUPPORT)
+        self._max_residual = _read_number(config, CONFIG_KEY_MAX_FIT_RESIDUAL)
+        self._min_coverage = _read_number(config, CONFIG_KEY_MIN_COVERAGE)
+        self._max_overhang = _read_number(config, CONFIG_KEY_MAX_OVERHANG)
+        self._max_disagreement = _read_number(config, CONFIG_KEY_MAX_DISAGREEMENT)
 
         if not 0.0 < self._min_length_fraction <= 1.0:
             raise CourtError(
@@ -271,6 +328,21 @@ class CourtDetector:
             raise CourtError(
                 f"{CONFIG_KEY_MAX_FIT_RESIDUAL} must be positive, "
                 f"got {self._max_residual}"
+            )
+        if not 0.0 < self._min_coverage <= 1.0:
+            raise CourtError(
+                f"{CONFIG_KEY_MIN_COVERAGE} must be above 0 and at most 1, "
+                f"got {self._min_coverage}"
+            )
+        if self._max_overhang < 0.0:
+            raise CourtError(
+                f"{CONFIG_KEY_MAX_OVERHANG} must be zero or more, "
+                f"got {self._max_overhang}"
+            )
+        if self._max_disagreement <= 0.0:
+            raise CourtError(
+                f"{CONFIG_KEY_MAX_DISAGREEMENT} must be positive, "
+                f"got {self._max_disagreement}"
             )
         self._config = config
         self._detector = detector
@@ -325,7 +397,81 @@ class CourtDetector:
         Separated from ``detect`` so the whole classification can be tested
         with no detector, no image and no OpenCV, and so a later stage can
         reclassify candidates obtained elsewhere.
+
+        The frames are labelled together and again as two interleaved halves.
+        A resolved labelling that either half does not reproduce — a line
+        missing from it, or placed more than ``court.max_sample_disagreement_pixels``
+        away — is refused: unresolved, confidence zero, the lines kept so the
+        refusal can be inspected. A single frame cannot be split, so nothing
+        can contradict its labelling, and it scores zero, as FR-6/7 scores a
+        calibration with no held-out line.
         """
+        whole = self._label(frames, size)
+        if not whole.is_resolved:
+            return whole
+        if len(frames) < 2:
+            return dataclasses.replace(
+                whole,
+                confidence=0.0,
+                notes=whole.notes
+                + (
+                    "one frame cannot be split into two samples, so nothing can "
+                    "contradict this labelling; confidence is zero by design",
+                ),
+            )
+        disagreements = [
+            text
+            for name, half in (
+                ("even", self._label(frames[0::2], size)),
+                ("odd", self._label(frames[1::2], size)),
+            )
+            for text in self._disagreements(name, whole, half, size)
+        ]
+        if not disagreements:
+            return whole
+        return dataclasses.replace(
+            whole,
+            is_resolved=False,
+            confidence=0.0,
+            notes=whole.notes
+            + (
+                "refused: the labelling changes with the frames sampled, so it is "
+                "not a property of the court; " + "; ".join(disagreements),
+            ),
+        )
+
+    def _disagreements(
+        self, name: str, whole: CourtDetection, half: CourtDetection, size: Size
+    ) -> list[str]:
+        """Return how one half-sample's labelling differs from the whole clip's.
+
+        Lines are compared where they cross the frame's centre: a cross line by
+        its row at the centre column, a side line by its column at the centre
+        row. Measured on correct labellings of rally_0001 and rally_0011 the
+        halves stay within 1.8 px of the whole; every wrong labelling put some
+        line 13.7 px or more away.
+        """
+        texts = []
+        for line in sorted(whole.lines, key=lambda item: item.value):
+            if line not in half.lines:
+                texts.append(f"the {name} frames do not find {line.value}")
+                continue
+            here = _centre_position(whole.lines[line], size)
+            there = _centre_position(half.lines[line], size)
+            if abs(here - there) > self._max_disagreement:
+                texts.append(
+                    f"the {name} frames put {line.value} at {there:.0f}px, "
+                    f"not {here:.0f}px"
+                )
+        for line in sorted(half.lines, key=lambda item: item.value):
+            if line not in whole.lines:
+                texts.append(f"the {name} frames also find {line.value}")
+        return texts
+
+    def _label(
+        self, frames: Sequence[Sequence[LineSegment]], size: Size
+    ) -> CourtDetection:
+        """Label one sample of frames, with no check against another sample."""
         if not frames:
             return _unresolved("no frames were given to the detector")
 
@@ -361,13 +507,23 @@ class CourtDetector:
 
         # Side lines are grouped by rho: the midpoints of fragments of a steep
         # line are spread along it, so they would never group, while rho is
-        # the same for every piece of one line.
-        side_candidates = self._cluster(
-            side,
-            lambda segment: segment.rho,
-            frame_count,
-            position_key=lambda segment: segment.midpoint.x,
-        )
+        # the same for every piece of one line. Rho discards which way a line
+        # leans, so the two leanings are grouped apart: on rally_0011 one
+        # fragment leaning the other way shared the left sideline's rho, and
+        # the line joining their furthest endpoints ran through a player.
+        side_candidates = [
+            candidate
+            for leaning in (
+                [item for item in side if item[1].angle_degrees < 0.0],
+                [item for item in side if item[1].angle_degrees > 0.0],
+            )
+            for candidate in self._cluster(
+                leaning,
+                lambda segment: segment.rho,
+                frame_count,
+                position_key=lambda segment: segment.midpoint.x,
+            )
+        ]
         side_candidates, short = self._drop_short(side_candidates, minimum_length)
         if short:
             rejected.extend(candidate.segment for candidate in short)
@@ -441,6 +597,18 @@ class CourtDetector:
                     f"the band spanned by the side lines, {top:.0f}-{bottom:.0f}px"
                 )
             cross_candidates = inside
+
+            spanning = [c for c in cross_candidates if self._spans(c, side_candidates)]
+            if len(spanning) < len(cross_candidates):
+                rejected.extend(c.segment for c in cross_candidates if c not in spanning)
+                notes.append(
+                    f"rejected {len(cross_candidates) - len(spanning)} horizontal "
+                    f"candidate(s) not spanning the court between the side lines: "
+                    f"covering under {self._min_coverage:.0%} of its width, or "
+                    f"running past both side lines by more than "
+                    f"{self._max_overhang:.0%} of it"
+                )
+            cross_candidates = spanning
         else:
             notes.append(
                 "side lines were not identified, so horizontal candidates "
@@ -628,6 +796,31 @@ class CourtDetector:
             for value in (candidate.segment.start.y, candidate.segment.end.y)
         ]
         return (min(rows), max(rows))
+
+    def _spans(
+        self, candidate: LineCandidate, side_candidates: Sequence[LineCandidate]
+    ) -> bool:
+        """Return whether a horizontal spans the court the way a court line does.
+
+        A court line runs from one side line to the other. Its reassembled
+        extent must cover at least ``court.min_cross_line_coverage_fraction``
+        of the width between the side lines at its row — a floor graphic
+        covers half — and must not overhang *both* side lines by more than
+        ``court.max_cross_line_overhang_fraction`` of it, as the net and the
+        banner run the width of the frame. One side only is allowed: a
+        detected line's extent can run past the corner it defines (section 7).
+        """
+        left, right = sorted(
+            (_column_at(c.segment, candidate.position) for c in side_candidates)
+        )
+        width = right - left
+        if width <= 0.0:
+            return False
+        segment = candidate.segment
+        low, high = sorted((segment.start.x, segment.end.x))
+        coverage = (min(high, right) - max(low, left)) / width
+        overhang = min(left - low, high - right) / width
+        return coverage >= self._min_coverage and overhang <= self._max_overhang
 
     def _fit_cross_lines(
         self, candidates: Sequence[LineCandidate]

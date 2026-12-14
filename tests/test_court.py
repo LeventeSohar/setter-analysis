@@ -9,9 +9,18 @@ The synthetic frames are generated *from* a camera model, which is what makes
 the interesting case testable without footage: a horizontal placed off the
 floor plane — the net's lower edge — can be put in every frame at a known
 offset and the detector must refuse to call it a court line.
+
+Court lines are drawn from one side line to the other at their row, as painted
+lines are, so the spanning check passes them and only what a test is about can
+fail it. The frames are many and identical unless a test is about the split
+into even and odd halves: one frame cannot be split, and scores zero.
 """
 
 from __future__ import annotations
+
+import math
+import re
+from fractions import Fraction
 
 from pathlib import Path
 
@@ -19,8 +28,11 @@ import pytest
 
 from src.court.detector import (
     CONFIG_KEY_MAX_CROSS_ANGLE,
+    CONFIG_KEY_MAX_DISAGREEMENT,
     CONFIG_KEY_MAX_FIT_RESIDUAL,
+    CONFIG_KEY_MAX_OVERHANG,
     CONFIG_KEY_MERGE_TOLERANCE,
+    CONFIG_KEY_MIN_COVERAGE,
     CONFIG_KEY_MIN_FRAME_SUPPORT,
     CONFIG_KEY_MIN_LINE_LENGTH,
     CONFIG_KEY_MIN_SIDE_ANGLE,
@@ -39,10 +51,29 @@ DEFAULTS = {
     CONFIG_KEY_MIN_LINE_LENGTH: 0.15,
     CONFIG_KEY_MAX_CROSS_ANGLE: 25.0,
     CONFIG_KEY_MIN_SIDE_ANGLE: 50.0,
-    CONFIG_KEY_MERGE_TOLERANCE: 14.0,
+    # The shipped value: every sampling of rally_0001 and rally_0011 labels
+    # correctly from 6 to 12, and at 14 rally_0011's far baseline merges into
+    # the net.
+    CONFIG_KEY_MERGE_TOLERANCE: 10.0,
     CONFIG_KEY_MIN_FRAME_SUPPORT: 0.6,
     CONFIG_KEY_MAX_FIT_RESIDUAL: 2.5,
+    # Between court lines (0.99 or more) and the floor arrows (0.24-0.53),
+    # measured on rally_0001 and rally_0011.
+    CONFIG_KEY_MIN_COVERAGE: 0.8,
+    # Between court lines (0.012 at most) and the net and banner (0.16 or
+    # more), measured on the same two clips.
+    CONFIG_KEY_MAX_OVERHANG: 0.05,
+    # The shipped value, between correct labellings' half-sample disagreement
+    # (1.8 px at most) and wrong ones' (13.7 px or more), on the same clips.
+    CONFIG_KEY_MAX_DISAGREEMENT: 5.0,
 }
+
+# How far the net's tape and the banner run past both side lines on the two
+# measured clips, as a fraction of the court's width at their row.
+NET_OVERHANG_FRACTION = 0.16
+
+# The middle of the floor arrows' measured coverage, 0.24-0.53.
+FLOOR_GRAPHIC_COVERAGE = 0.4
 
 # The camera fitted to the reference clip, to 0.44px across four lines.
 REFERENCE_CAMERA = PerspectiveModel(a=-369.0, b=38982.0, c=36.78, max_residual=0.0)
@@ -50,6 +81,12 @@ REFERENCE_CAMERA = PerspectiveModel(a=-369.0, b=38982.0, c=36.78, max_residual=0
 # The net's lower edge on that clip: persistent, unoccluded, and 17px from
 # where the far baseline belongs.
 NET_EDGE_Y = 326.0
+
+
+# A key the config declares but does not set. The stub's error deliberately
+# does not name the key, so a test that finds the key in the message has
+# found it in the stage's own message.
+UNSET = object()
 
 
 class StubConfig:
@@ -64,24 +101,40 @@ class StubConfig:
         self.requested.append(key)
         if key not in self._values:
             raise KeyError(key)
-        if self._values[key] is None:
-            raise ValueError(f"config key {key} is declared but not set")
+        if self._values[key] is UNSET:
+            raise LookupError("declared but not set")
         return self._values[key]
 
 
-class StubHoughConfig:
-    """Config for the OpenCV detector's own five keys."""
+# The OpenCV detector's five keys, by the name of the constant ``src.court.hough``
+# exports for each. That module imports cv2, so it is reached through the
+# ``hough`` fixture and the constants are looked up on it there; a renamed
+# constant fails as an AttributeError rather than reading a stale string.
+HOUGH_VALUES = {
+    "CONFIG_KEY_CANNY_LOW": 60,
+    "CONFIG_KEY_CANNY_HIGH": 180,
+    "CONFIG_KEY_HOUGH_THRESHOLD": 80,
+    "CONFIG_KEY_HOUGH_MIN_LENGTH": 90,
+    "CONFIG_KEY_HOUGH_MAX_GAP": 12,
+}
 
-    _VALUES = {
-        "court.canny_low": 60,
-        "court.canny_high": 180,
-        "court.hough_threshold": 80,
-        "court.hough_min_length_pixels": 90,
-        "court.hough_max_gap_pixels": 12,
-    }
+
+class StubHoughConfig:
+    """Config for the OpenCV detector's own five keys, no defaults."""
+
+    def __init__(self, hough, **overrides: object) -> None:
+        self._values = {
+            getattr(hough, name): value for name, value in HOUGH_VALUES.items()
+        }
+        for name, value in overrides.items():
+            self._values[getattr(hough, name)] = value
 
     def get(self, key: str) -> object:
-        return self._VALUES[key]
+        if key not in self._values:
+            raise KeyError(key)
+        if self._values[key] is UNSET:
+            raise LookupError("declared but not set")
+        return self._values[key]
 
 
 class StubLineDetector:
@@ -112,6 +165,43 @@ def right_side() -> LineSegment:
     return LineSegment(start=Point(x=1100.0, y=700.0), end=Point(x=900.0, y=300.0))
 
 
+def side_column(segment: LineSegment, row: float) -> float:
+    """Return the column where a side line, extended, crosses an image row."""
+    slope = (segment.end.x - segment.start.x) / (segment.end.y - segment.start.y)
+    return segment.start.x + slope * (row - segment.start.y)
+
+
+def court_span(row: float) -> tuple[float, float]:
+    """Return the left and right side lines' columns at an image row."""
+    return side_column(left_side(), row), side_column(right_side(), row)
+
+
+def court_cross(row: float) -> LineSegment:
+    """A cross line painted from one side line to the other, as a court line is."""
+    left, right = court_span(row)
+    return cross(row, x0=left, x1=right)
+
+
+def spanning(
+    row: float, *, left_overhang: float = 0.0, right_overhang: float = 0.0,
+    coverage: float = 1.0,
+) -> LineSegment:
+    """A horizontal at a row, sized as fractions of the court's width there.
+
+    ``coverage`` below one shrinks it about the court's centre; the overhangs
+    extend it past the left and right side lines.
+    """
+    left, right = court_span(row)
+    width = right - left
+    centre = (left + right) / 2.0
+    half = width * coverage / 2.0
+    return cross(
+        row,
+        x0=centre - half - left_overhang * width,
+        x1=centre + half + right_overhang * width,
+    )
+
+
 def court_rows(court: CourtModel | None = None) -> dict[CourtLine, float]:
     """Return the image row each cross line projects to under the reference camera."""
     model = CourtModel() if court is None else court
@@ -131,8 +221,8 @@ def frames_of(
     """Build identical frames holding the chosen court lines and any extras."""
     rows = court_rows()
     chosen = list(rows) if include is None else include
-    segments = [cross(rows[line]) for line in chosen]
-    segments.extend(cross(row) for row in (extra_rows or []))
+    segments = [court_cross(rows[line]) for line in chosen]
+    segments.extend(court_cross(row) for row in (extra_rows or []))
     if sides:
         segments.extend([left_side(), right_side()])
     return [list(segments) for _ in range(count)]
@@ -231,15 +321,105 @@ def test_is_consistent_compares_against_a_tolerance():
 # -- construction and config --------------------------------------------------
 
 
-def test_reads_only_its_own_six_keys():
+def test_reads_only_its_own_keys():
     config = StubConfig()
     CourtDetector(config)
     assert set(config.requested) == set(DEFAULTS)
 
 
-def test_an_unset_key_fails_at_construction():
-    with pytest.raises(ValueError):
-        CourtDetector(StubConfig(**{CONFIG_KEY_MERGE_TOLERANCE: None}))
+# Every key CourtDetector reads, so each guard below is checked on each key.
+DETECTOR_KEYS = sorted(DEFAULTS)
+
+# Values that are not a number at all; each must be refused by type, not by a
+# range check that happens to catch it.
+NOT_NUMBERS = [True, False, "5", None, [5.0]]
+
+# Numbers that are not finite. NaN fails every comparison, so a range check
+# written as ``value <= 0`` lets it through; infinity passes any lower bound.
+NOT_FINITE = [math.nan, math.inf, -math.inf]
+
+
+@pytest.mark.parametrize("key", DETECTOR_KEYS)
+def test_an_unset_key_fails_at_construction_naming_it(key: str):
+    with pytest.raises(CourtError, match=f"^{re.escape(key)} is not available"):
+        CourtDetector(StubConfig(**{key: UNSET}))
+
+
+@pytest.mark.parametrize("key", DETECTOR_KEYS)
+def test_an_absent_key_fails_at_construction_naming_it(key: str):
+    values = {k: v for k, v in DEFAULTS.items() if k != key}
+
+    class Without(StubConfig):
+        def __init__(self) -> None:
+            super().__init__()
+            self._values = values
+
+    with pytest.raises(CourtError, match=f"^{re.escape(key)} is not available"):
+        CourtDetector(Without())
+
+
+@pytest.mark.parametrize("value", NOT_NUMBERS, ids=repr)
+@pytest.mark.parametrize("key", DETECTOR_KEYS)
+def test_a_key_that_is_not_a_number_fails_naming_it(key: str, value: object):
+    """A boolean too: ``true`` in the file would otherwise read as 1.0."""
+    with pytest.raises(CourtError, match=f"^{re.escape(key)} must be a number"):
+        CourtDetector(StubConfig(**{key: value}))
+
+
+@pytest.mark.parametrize("value", NOT_FINITE, ids=repr)
+@pytest.mark.parametrize("key", DETECTOR_KEYS)
+def test_a_key_that_is_not_finite_fails_naming_it(key: str, value: float):
+    with pytest.raises(
+        CourtError, match=f"^{re.escape(key)} must be a finite number"
+    ):
+        CourtDetector(StubConfig(**{key: value}))
+
+
+# A whole-number value inside every key's range, so an int is tested on its
+# own merits and not refused for its size.
+WHOLE_VALUES = {
+    CONFIG_KEY_MIN_LINE_LENGTH: 1,
+    CONFIG_KEY_MAX_CROSS_ANGLE: 25,
+    CONFIG_KEY_MIN_SIDE_ANGLE: 50,
+    CONFIG_KEY_MERGE_TOLERANCE: 10,
+    CONFIG_KEY_MIN_FRAME_SUPPORT: 1,
+    CONFIG_KEY_MAX_FIT_RESIDUAL: 3,
+    CONFIG_KEY_MIN_COVERAGE: 1,
+    CONFIG_KEY_MAX_OVERHANG: 0,
+    CONFIG_KEY_MAX_DISAGREEMENT: 5,
+}
+
+
+def test_whole_values_cover_every_key():
+    """The precondition for the test after it."""
+    assert set(WHOLE_VALUES) == set(DEFAULTS)
+    assert all(type(value) is int for value in WHOLE_VALUES.values())
+
+
+@pytest.mark.parametrize("key", DETECTOR_KEYS)
+def test_a_whole_number_is_accepted_for_every_key(key: str):
+    """YAML reads ``5`` as an int; the stage must not insist on ``5.0``."""
+    config = StubConfig(**{key: WHOLE_VALUES[key]})
+    CourtDetector(config)
+    assert key in config.requested
+
+
+def test_whole_number_tolerances_label_a_court_as_their_float_equivalents_do():
+    whole = {
+        key: WHOLE_VALUES[key]
+        for key in (
+            CONFIG_KEY_MAX_CROSS_ANGLE,
+            CONFIG_KEY_MIN_SIDE_ANGLE,
+            CONFIG_KEY_MERGE_TOLERANCE,
+            CONFIG_KEY_MAX_DISAGREEMENT,
+        )
+    }
+    as_floats = {key: float(value) for key, value in whole.items()}
+    from_ints = detect(frames_of(), **whole)
+    from_floats = detect(frames_of(), **as_floats)
+    assert from_ints.is_resolved
+    assert from_ints.lines == from_floats.lines
+    assert from_ints.confidence == from_floats.confidence
 
 
 @pytest.mark.parametrize("value", [0.0, -0.1, 1.5])
@@ -466,7 +646,7 @@ def test_a_line_in_most_frames_is_kept():
     rows = court_rows()
     frames = frames_of(count=10, include=list(rows))
     for frame in frames[:2]:
-        frame.remove(cross(rows[CourtLine.CENTRE_LINE]))
+        frame.remove(court_cross(rows[CourtLine.CENTRE_LINE]))
     detection = detect(frames)
     assert CourtLine.CENTRE_LINE in detection.lines
     assert detection.support[CourtLine.CENTRE_LINE] == pytest.approx(0.8)
@@ -481,7 +661,7 @@ def test_confidence_is_capped_by_the_weakest_support():
     rows = court_rows()
     frames = frames_of(count=10, include=list(rows))
     for frame in frames[:3]:
-        frame.remove(cross(rows[CourtLine.CENTRE_LINE]))
+        frame.remove(court_cross(rows[CourtLine.CENTRE_LINE]))
     assert detect(frames).confidence <= 0.7 + 1e-9
 
 
@@ -497,13 +677,22 @@ def test_fragments_of_one_line_become_one_line():
     assert len(detect(frames).lines) == 7
 
 
-def test_the_longest_fragment_represents_its_line():
+def test_the_line_runs_to_the_furthest_end_of_its_fragments():
+    """The spanning segment, not any one fragment, represents the line.
+
+    Changed with the spanning check: this used to add a fragment running the
+    whole frame width, 0-1270px, which now overhangs both side lines and is
+    rightly refused. It now overhangs the right side line only.
+    """
     rows = court_rows()
+    row = rows[CourtLine.NEAR_BASELINE]
+    left, _ = court_span(row)
     frames = frames_of()
     for frame in frames:
-        frame.append(cross(rows[CourtLine.NEAR_BASELINE] + 3.0, x0=0.0, x1=1270.0))
-    detection = detect(frames)
-    assert detection.lines[CourtLine.NEAR_BASELINE].length == pytest.approx(1270.0)
+        frame.append(cross(row + 3.0, x0=left + 100.0, x1=1270.0))
+    segment = detect(frames).lines[CourtLine.NEAR_BASELINE]
+    assert min(segment.start.x, segment.end.x) == pytest.approx(left)
+    assert max(segment.start.x, segment.end.x) == pytest.approx(1270.0)
 
 
 # -- rejection ----------------------------------------------------------------
@@ -609,6 +798,615 @@ def test_losing_a_sideline_loses_the_court():
     assert not detect(frames).is_resolved
 
 
+# -- the spanning keys --------------------------------------------------------
+
+
+@pytest.mark.parametrize("value", [0.0, -0.1, 1.01, math.nan])
+def test_a_coverage_fraction_outside_zero_to_one_fails_naming_the_key(value: float):
+    with pytest.raises(CourtError, match=re.escape(CONFIG_KEY_MIN_COVERAGE)):
+        CourtDetector(StubConfig(**{CONFIG_KEY_MIN_COVERAGE: value}))
+
+
+def test_a_coverage_fraction_of_exactly_one_is_accepted():
+    """A line must reach both side lines; demanding all of it is legal."""
+    config = StubConfig(**{CONFIG_KEY_MIN_COVERAGE: 1.0})
+    CourtDetector(config)
+    assert CONFIG_KEY_MIN_COVERAGE in config.requested
+
+
+@pytest.mark.parametrize("value", [-0.01, -1.0, math.nan, math.inf])
+def test_a_negative_nan_or_infinite_overhang_fraction_fails_naming_the_key(
+    value: float,
+):
+    """Infinity would switch the overhang check off entirely."""
+    with pytest.raises(CourtError, match=re.escape(CONFIG_KEY_MAX_OVERHANG)):
+        CourtDetector(StubConfig(**{CONFIG_KEY_MAX_OVERHANG: value}))
+
+
+def test_an_overhang_fraction_of_zero_is_accepted():
+    """No overhang at all past both side lines is a legal, strict setting."""
+    config = StubConfig(**{CONFIG_KEY_MAX_OVERHANG: 0.0})
+    CourtDetector(config)
+    assert CONFIG_KEY_MAX_OVERHANG in config.requested
+
+
+# -- side lines lean one way or the other -------------------------------------
+
+
+def leaning_the_other_way(side: LineSegment, row: float) -> LineSegment:
+    """A segment as steep as ``side``, leaning the other way, with the same rho.
+
+    Rho is ``|-dy*x + dx*y| / length``; reflecting the direction across the
+    vertical flips the lean, and the start column is solved so rho is kept.
+    """
+    dx = -(side.end.x - side.start.x)
+    dy = side.end.y - side.start.y
+    length = math.hypot(dx, dy)
+    x = (dx * row - side.rho * length) / dy
+    return LineSegment(start=Point(x=x, y=row), end=Point(x=x - dx, y=row - dy))
+
+
+def test_the_other_leaning_fragment_really_shares_the_sidelines_rho():
+    """The precondition for the two tests after it."""
+    stray = leaning_the_other_way(left_side(), row=300.0)
+    assert stray.rho == pytest.approx(left_side().rho)
+    assert (stray.angle_degrees > 0.0) != (left_side().angle_degrees > 0.0)
+    assert abs(stray.angle_degrees) >= DEFAULTS[CONFIG_KEY_MIN_SIDE_ANGLE]
+
+
+def test_a_fragment_leaning_the_other_way_does_not_change_the_side_line():
+    """Rho alone would join it, and the spanning segment would run through it."""
+    stray = leaning_the_other_way(left_side(), row=300.0)
+    frames = frames_of()
+    for frame in frames[:2]:
+        frame.append(stray)
+    assert detect(frames).lines[CourtLine.LEFT_SIDELINE] == left_side()
+
+
+def test_a_fragment_leaning_the_other_way_is_a_candidate_of_its_own():
+    """Seen in two frames of ten, it is dropped for support, not absorbed."""
+    stray = leaning_the_other_way(left_side(), row=300.0)
+    frames = frames_of()
+    for frame in frames[:2]:
+        frame.append(stray)
+    notes = detect(frames).notes
+    assert any(
+        note.startswith("dropped 1 side-line candidate(s) appearing in fewer than")
+        for note in notes
+    )
+
+
+# -- a cross line spans the court between the side lines ----------------------
+
+
+def without(line: CourtLine) -> list[CourtLine]:
+    """Every cross line but one."""
+    return [other for other in court_rows() if other is not line]
+
+
+def net_at_far_baseline() -> LineSegment:
+    """A horizontal on the far baseline's row, running past both side lines."""
+    return spanning(
+        court_rows()[CourtLine.FAR_BASELINE],
+        left_overhang=NET_OVERHANG_FRACTION,
+        right_overhang=NET_OVERHANG_FRACTION,
+    )
+
+
+def frames_with(segment: LineSegment, missing: CourtLine) -> list[list[LineSegment]]:
+    """A full court lacking one cross line, with a segment added to every frame."""
+    frames = frames_of(include=without(missing))
+    for frame in frames:
+        frame.append(segment)
+    return frames
+
+
+def test_a_horizontal_running_past_both_side_lines_is_not_a_court_line():
+    """The net and the banner run the width of the frame."""
+    net = net_at_far_baseline()
+    detection = detect(frames_with(net, CourtLine.FAR_BASELINE))
+    assert CourtLine.FAR_BASELINE not in detection.lines
+    assert net in detection.rejected
+
+
+def test_the_camera_fit_alone_would_take_that_horizontal_for_the_far_baseline():
+    """Control: it sits exactly where the far baseline projects."""
+    net = net_at_far_baseline()
+    detection = detect(
+        frames_with(net, CourtLine.FAR_BASELINE),
+        **{CONFIG_KEY_MAX_OVERHANG: 2.0 * NET_OVERHANG_FRACTION},
+    )
+    assert detection.lines[CourtLine.FAR_BASELINE] == net
+
+
+def test_a_floor_graphic_covering_part_of_the_width_is_not_a_court_line():
+    graphic = spanning(
+        court_rows()[CourtLine.CENTRE_LINE], coverage=FLOOR_GRAPHIC_COVERAGE
+    )
+    # Refused for its coverage, not its length.
+    assert graphic.length >= DEFAULTS[CONFIG_KEY_MIN_LINE_LENGTH] * FRAME.width
+    detection = detect(frames_with(graphic, CourtLine.CENTRE_LINE))
+    assert CourtLine.CENTRE_LINE not in detection.lines
+    assert graphic in detection.rejected
+
+
+def test_the_camera_fit_alone_would_take_the_floor_graphic_for_the_centre_line():
+    """Control: it lies on the centre line's row."""
+    graphic = spanning(
+        court_rows()[CourtLine.CENTRE_LINE], coverage=FLOOR_GRAPHIC_COVERAGE
+    )
+    detection = detect(
+        frames_with(graphic, CourtLine.CENTRE_LINE),
+        **{CONFIG_KEY_MIN_COVERAGE: FLOOR_GRAPHIC_COVERAGE / 2.0},
+    )
+    assert detection.lines[CourtLine.CENTRE_LINE] == graphic
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_a_court_line_running_past_one_side_line_only_is_kept(side: str):
+    """A detected extent can run past the corner it defines (section 7)."""
+    line = spanning(
+        court_rows()[CourtLine.NEAR_ATTACK_LINE],
+        **{f"{side}_overhang": NET_OVERHANG_FRACTION},
+    )
+    detection = detect(frames_with(line, CourtLine.NEAR_ATTACK_LINE))
+    assert detection.lines[CourtLine.NEAR_ATTACK_LINE] == line
+
+
+def test_the_spanning_rejection_names_its_count_and_both_thresholds():
+    detection = detect(frames_with(net_at_far_baseline(), CourtLine.FAR_BASELINE))
+    notes = [note for note in detection.notes if "not spanning the court" in note]
+    assert len(notes) == 1
+    assert notes[0].startswith("rejected 1 horizontal candidate(s) not spanning")
+    assert f"under {DEFAULTS[CONFIG_KEY_MIN_COVERAGE]:.0%}" in notes[0]
+    assert f"more than {DEFAULTS[CONFIG_KEY_MAX_OVERHANG]:.0%}" in notes[0]
+
+
+def test_a_full_court_reports_no_spanning_rejection():
+    assert not any("not spanning" in note for note in detect(frames_of()).notes)
+
+
+# -- the frames labelled again as two halves ----------------------------------
+
+
+def refusals(detection: CourtDetection) -> list[str]:
+    """Return the notes refusing a labelling."""
+    return [note for note in detection.notes if note.startswith("refused:")]
+
+
+def test_one_frame_keeps_its_labelling_but_scores_zero():
+    """Nothing can contradict a labelling from one frame (FR-6/7's rule)."""
+    detection = detect(frames_of(count=1))
+    assert detection.is_resolved
+    assert len(detection.lines) == len(CourtModel().court_lines())
+    assert detection.confidence == 0.0
+    assert any(
+        note.startswith("one frame cannot be split into two samples")
+        for note in detection.notes
+    )
+
+
+def test_two_identical_frames_are_as_confident_as_ten():
+    assert detect(frames_of(count=2)).confidence == pytest.approx(
+        detect(frames_of(count=10)).confidence
+    )
+
+
+def test_an_unresolved_single_frame_is_returned_without_the_split_note():
+    detection = detect(frames_of(count=1, include=without(CourtLine.FAR_BASELINE)))
+    assert not detection.is_resolved
+    assert not any("cannot be split" in note for note in detection.notes)
+
+
+def test_halves_that_agree_leave_the_labelling_alone():
+    detection = detect(frames_of())
+    assert detection.is_resolved
+    assert refusals(detection) == []
+
+
+def test_a_line_one_half_does_not_find_refuses_the_labelling():
+    """Centre line in every odd frame and in frame 0: 6 of 10, but 1 of 5 even."""
+    row = court_rows()[CourtLine.CENTRE_LINE]
+    frames = frames_of()
+    for frame in frames[2::2]:
+        frame.remove(court_cross(row))
+    detection = detect(frames)
+    assert not detection.is_resolved
+    assert detection.confidence == 0.0
+    [note] = refusals(detection)
+    assert f"the even frames do not find {CourtLine.CENTRE_LINE.value}" in note
+    assert "odd frames" not in note
+
+
+def test_a_refused_labelling_keeps_its_lines_and_model():
+    """So the refusal can be inspected."""
+    row = court_rows()[CourtLine.CENTRE_LINE]
+    frames = frames_of()
+    for frame in frames[2::2]:
+        frame.remove(court_cross(row))
+    detection = detect(frames)
+    assert len(detection.lines) == len(CourtModel().court_lines())
+    assert detection.model is not None
+    assert detection.notes[-1].startswith("refused:")
+
+
+def test_a_line_only_one_half_finds_refuses_the_labelling():
+    """Centre line in the odd frames only: 5 of 10 overall, 5 of 5 odd."""
+    row = court_rows()[CourtLine.CENTRE_LINE]
+    frames = frames_of()
+    for frame in frames[0::2]:
+        frame.remove(court_cross(row))
+    detection = detect(frames)
+    assert CourtLine.CENTRE_LINE not in detection.lines
+    assert not detection.is_resolved
+    [note] = refusals(detection)
+    assert f"the odd frames also find {CourtLine.CENTRE_LINE.value}" in note
+
+
+def shifted(segment: LineSegment, dx: float) -> LineSegment:
+    """The same segment moved sideways by ``dx`` pixels."""
+    return LineSegment(
+        start=Point(x=segment.start.x + dx, y=segment.start.y),
+        end=Point(x=segment.end.x + dx, y=segment.end.y),
+    )
+
+
+def test_a_half_placing_a_line_elsewhere_refuses_the_labelling():
+    """The left sideline sits in a different place in the odd frames.
+
+    Support is lowered so both placements survive the whole clip, where the
+    better-supported pair is kept; each half sees only one of them.
+    """
+    shift = 4.0 * DEFAULTS[CONFIG_KEY_MERGE_TOLERANCE]
+    frames = frames_of()
+    for frame in frames[1::2]:
+        frame[frame.index(left_side())] = shifted(left_side(), shift)
+    detection = detect(frames, **{CONFIG_KEY_MIN_FRAME_SUPPORT: 0.4})
+    assert not detection.is_resolved
+    assert detection.confidence == 0.0
+    [note] = refusals(detection)
+    assert f"the odd frames put {CourtLine.LEFT_SIDELINE.value} at" in note
+    assert "even frames" not in note
+
+
+# -- the two tolerances: merging fragments, and halves disagreeing -------------
+#
+# ``court.merge_tolerance_pixels`` decides which fragments are one line;
+# ``court.max_sample_disagreement_pixels`` decides how far a half-sample may
+# place a line from the whole before the labelling is refused. Each must move
+# only its own decision.
+#
+# The construction: the odd frames see the left sideline shifted sideways by a
+# few pixels, close enough in rho to merge with the even frames' copy. The
+# whole clip's line is then the segment joining the group's two furthest
+# endpoints (``_spanning_segment``'s documented rule), which leans between the
+# two copies; each half sees one copy. Every distance below is computed from
+# that construction, where the line crosses the frame's centre row, which is
+# where the stage says it compares.
+
+
+def centre_column(segment: LineSegment) -> float:
+    """Return where a side line crosses the frame's centre row."""
+    return side_column(segment, FRAME.height / 2.0)
+
+
+def furthest_pair(segments: list[LineSegment]) -> LineSegment:
+    """The segment joining the two furthest endpoints of several segments."""
+    points = [p for segment in segments for p in (segment.start, segment.end)]
+    best = max(
+        ((a, b) for i, a in enumerate(points) for b in points[i + 1 :]),
+        key=lambda pair: math.hypot(pair[1].x - pair[0].x, pair[1].y - pair[0].y),
+    )
+    return LineSegment(start=best[0], end=best[1])
+
+
+def split_left_sideline(shift: float) -> list[list[LineSegment]]:
+    """Frames with the left sideline moved ``shift`` px sideways in the odd ones."""
+    frames = frames_of()
+    for frame in frames[1::2]:
+        frame[frame.index(left_side())] = shifted(left_side(), shift)
+    return frames
+
+
+def half_disagreements(shift: float) -> tuple[float, float, float, float]:
+    """Return (whole, even, odd) centre columns and the larger disagreement."""
+    whole = centre_column(furthest_pair([left_side(), shifted(left_side(), shift)]))
+    even = centre_column(left_side())
+    odd = centre_column(shifted(left_side(), shift))
+    return whole, even, odd, max(abs(whole - even), abs(whole - odd))
+
+
+def rho_gap(shift: float) -> float:
+    """How far apart in rho the two copies of the sideline are."""
+    return abs(shifted(left_side(), shift).rho - left_side().rho)
+
+
+# Shifted by this much, the even half disagrees with the whole by more than the
+# shipped 5 px and the rho gap stays under the shipped 10 px merge tolerance.
+SPLIT_SHIFT = 8.0
+
+# The nearest other line to the left sideline in rho is the right sideline; any
+# merge tolerance from the rho gap up to well short of that leaves clustering
+# exactly as it is. These are tried below.
+MERGE_TOLERANCES_THAT_DO_NOT_CHANGE_CLUSTERING = [8.0, 10.0, 14.0, 20.0]
+
+
+def test_the_split_construction_merges_under_every_tolerance_tried():
+    """Preconditions: one cluster in the whole, and the larger gap is the even half's."""
+    whole, even, odd, worst = half_disagreements(SPLIT_SHIFT)
+    assert rho_gap(SPLIT_SHIFT) < min(MERGE_TOLERANCES_THAT_DO_NOT_CHANGE_CLUSTERING)
+    assert max(MERGE_TOLERANCES_THAT_DO_NOT_CHANGE_CLUSTERING) < abs(
+        right_side().rho - left_side().rho
+    )
+    assert worst == pytest.approx(abs(whole - even))
+    assert abs(whole - odd) < DEFAULTS[CONFIG_KEY_MAX_DISAGREEMENT] < worst
+
+
+@pytest.mark.parametrize("merge", MERGE_TOLERANCES_THAT_DO_NOT_CHANGE_CLUSTERING)
+def test_a_half_beyond_the_disagreement_tolerance_is_refused_whatever_the_merge_tolerance(
+    merge: float,
+):
+    whole, even, _, worst = half_disagreements(SPLIT_SHIFT)
+    detection = detect(
+        split_left_sideline(SPLIT_SHIFT),
+        **{CONFIG_KEY_MERGE_TOLERANCE: merge, CONFIG_KEY_MAX_DISAGREEMENT: worst - 1.0},
+    )
+    assert not detection.is_resolved
+    assert detection.confidence == 0.0
+    [note] = refusals(detection)
+    assert (
+        f"the even frames put {CourtLine.LEFT_SIDELINE.value} at {even:.0f}px, "
+        f"not {whole:.0f}px"
+    ) in note
+    assert "odd frames" not in note
+
+
+@pytest.mark.parametrize("merge", MERGE_TOLERANCES_THAT_DO_NOT_CHANGE_CLUSTERING)
+def test_the_same_half_within_the_disagreement_tolerance_is_kept_whatever_the_merge_tolerance(
+    merge: float,
+):
+    *_, worst = half_disagreements(SPLIT_SHIFT)
+    detection = detect(
+        split_left_sideline(SPLIT_SHIFT),
+        **{CONFIG_KEY_MERGE_TOLERANCE: merge, CONFIG_KEY_MAX_DISAGREEMENT: worst + 1.0},
+    )
+    assert detection.is_resolved
+    assert refusals(detection) == []
+    assert detection.confidence > 0.0
+
+
+def test_the_disagreement_tolerance_does_not_decide_what_merges():
+    """A fragment beside a line merges or not by the merge tolerance alone.
+
+    A short fragment 4 px off the centre line, covering too little of the court
+    to span it: merged, it is part of the centre line; apart, it is refused as
+    not spanning. The halves see identical frames, so they agree whatever the
+    disagreement tolerance is.
+    """
+    row = court_rows()[CourtLine.CENTRE_LINE]
+    gap = 4.0
+    fragment = spanning(row + gap, coverage=FLOOR_GRAPHIC_COVERAGE)
+    frames = frames_of()
+    for frame in frames:
+        frame.append(fragment)
+
+    def refused_as_not_spanning(merge: float, disagreement: float) -> bool:
+        notes = detect(
+            frames,
+            **{
+                CONFIG_KEY_MERGE_TOLERANCE: merge,
+                CONFIG_KEY_MAX_DISAGREEMENT: disagreement,
+            },
+        ).notes
+        return any("not spanning" in note for note in notes)
+
+    for disagreement in (gap / 4.0, gap, 10.0 * gap):
+        assert not refused_as_not_spanning(2.0 * gap, disagreement)
+        assert refused_as_not_spanning(gap / 2.0, disagreement)
+
+
+# Measured on rally_0001 and rally_0011 (config/default.yaml's comment on the
+# key): half-samples of correct labellings stay within this of the whole...
+CORRECT_LABELLING_WORST_DISAGREEMENT_PIXELS = 1.8
+# ...and every wrong labelling put some line at least this far away.
+WRONG_LABELLING_LEAST_DISAGREEMENT_PIXELS = 13.7
+
+
+@pytest.fixture
+def shipped_config():
+    """The shipped config, through the loader, for the one test that needs it."""
+    from src.config.loader import load_config
+
+    return load_config(Path(__file__).resolve().parents[1] / "config" / "default.yaml")
+
+
+def test_the_shipped_disagreement_tolerance_lies_between_the_measured_bounds(
+    shipped_config,
+):
+    shipped = shipped_config.get(CONFIG_KEY_MAX_DISAGREEMENT)
+    assert (
+        CORRECT_LABELLING_WORST_DISAGREEMENT_PIXELS
+        < shipped
+        < WRONG_LABELLING_LEAST_DISAGREEMENT_PIXELS
+    )
+
+
+def shift_for_disagreement(target: float) -> float:
+    """Solve for the sideline shift whose worst half disagrees by ``target`` px."""
+    low, high = 0.0, 100.0
+    for _ in range(100):
+        middle = (low + high) / 2.0
+        if half_disagreements(middle)[3] < target:
+            low = middle
+        else:
+            high = middle
+    return (low + high) / 2.0
+
+
+@pytest.mark.parametrize(
+    ("measured", "kept"),
+    [
+        (CORRECT_LABELLING_WORST_DISAGREEMENT_PIXELS, True),
+        (WRONG_LABELLING_LEAST_DISAGREEMENT_PIXELS, False),
+    ],
+)
+def test_the_shipped_tolerance_keeps_a_correct_split_and_refuses_a_wrong_one(
+    shipped_config, measured: float, kept: bool
+):
+    """The two measured disagreements, built, under the shipped tolerance.
+
+    The merge tolerance is raised so the larger shift still clusters as one
+    line; that is the only thing it is used for here.
+    """
+    shift = shift_for_disagreement(measured)
+    merge = 2.0 * rho_gap(shift) + 1.0
+    detection = detect(
+        split_left_sideline(shift),
+        **{
+            CONFIG_KEY_MERGE_TOLERANCE: merge,
+            CONFIG_KEY_MAX_DISAGREEMENT: shipped_config.get(CONFIG_KEY_MAX_DISAGREEMENT),
+        },
+    )
+    assert detection.is_resolved is kept
+    if kept:
+        assert refusals(detection) == []
+    else:
+        [note] = refusals(detection)
+        assert f"frames put {CourtLine.LEFT_SIDELINE.value} at" in note
+
+
+# Shifted by this much, every centre column in the construction is a multiple
+# of 0.5, so the disagreement is exact in binary floating point whichever way
+# round the stage evaluates the line, and the rho gap (about 8.9 px) stays
+# under the 10 px merge tolerance.
+EXACT_SHIFT = 10.0
+
+
+def exact_disagreement(shift: float) -> Fraction:
+    """The worst half's disagreement, in exact arithmetic, by the same rules."""
+    row = Fraction(FRAME.height, 2)
+
+    def column(segment: LineSegment) -> Fraction:
+        x0, y0 = Fraction(segment.start.x), Fraction(segment.start.y)
+        x1, y1 = Fraction(segment.end.x), Fraction(segment.end.y)
+        return x0 + (x1 - x0) * (row - y0) / (y1 - y0)
+
+    moved = shifted(left_side(), shift)
+    whole = column(furthest_pair([left_side(), moved]))
+    return max(abs(whole - column(left_side())), abs(whole - column(moved)))
+
+
+def test_the_exact_split_is_exactly_representable():
+    """Precondition: the float disagreement is the exact one, to the last bit."""
+    *_, worst = half_disagreements(EXACT_SHIFT)
+    assert Fraction(worst) == exact_disagreement(EXACT_SHIFT)
+    assert rho_gap(EXACT_SHIFT) < DEFAULTS[CONFIG_KEY_MERGE_TOLERANCE]
+
+
+def test_a_half_exactly_at_the_disagreement_tolerance_is_kept():
+    """The tolerance is how far a half MAY be; only beyond it is refused."""
+    *_, worst = half_disagreements(EXACT_SHIFT)
+    detection = detect(
+        split_left_sideline(EXACT_SHIFT), **{CONFIG_KEY_MAX_DISAGREEMENT: worst}
+    )
+    assert detection.is_resolved
+    assert refusals(detection) == []
+
+
+@pytest.mark.parametrize("value", [0.0, -1.0, 0])
+def test_a_disagreement_tolerance_of_zero_or_less_fails_naming_the_key(value: float):
+    with pytest.raises(
+        CourtError, match=f"^{re.escape(CONFIG_KEY_MAX_DISAGREEMENT)} must be positive"
+    ):
+        CourtDetector(StubConfig(**{CONFIG_KEY_MAX_DISAGREEMENT: value}))
+
+
+# A slight camera roll tilts a court line. A tight merge tolerance makes the
+# tilt needed to separate the stretches' ends small: 5px against the shipped
+# 10px, so a 10px gap between ends is twice the tolerance.
+TIGHT_MERGE_TOLERANCE = 5.0
+
+
+def tilted_stretch(row: float, slope: float, inset: float) -> LineSegment:
+    """A cross line through the court's centre at ``row``, tilted by ``slope``.
+
+    ``inset`` trims both ends by that fraction of the court's width, so every
+    stretch of one line has the same midpoint and the camera fit is unmoved.
+    """
+    left, right = court_span(row)
+    centre = (left + right) / 2.0
+    x0 = left + inset * (right - left)
+    x1 = right - inset * (right - left)
+    return LineSegment(
+        start=Point(x=x0, y=row + slope * (x0 - centre)),
+        end=Point(x=x1, y=row + slope * (x1 - centre)),
+    )
+
+
+def test_halves_seeing_different_stretches_of_a_tilted_cross_line_agree():
+    """The even frames see all of it, the odd frames its middle: one line.
+
+    Their spanning segments start more than the merge tolerance apart, so a
+    comparison of where the segments start, rather than where the line
+    crosses the frame's centre, would refuse a correct labelling.
+    """
+    row = court_rows()[CourtLine.NEAR_ATTACK_LINE]
+    inset = (1.0 - DEFAULTS[CONFIG_KEY_MIN_COVERAGE]) / 2.0 * 0.9
+    left, right = court_span(row)
+    slope = 2.0 * TIGHT_MERGE_TOLERANCE / (inset * (right - left))
+    whole = tilted_stretch(row, slope, 0.0)
+    middle = tilted_stretch(row, slope, inset)
+    assert abs(whole.start.y - middle.start.y) > TIGHT_MERGE_TOLERANCE
+    assert abs(whole.angle_degrees) < DEFAULTS[CONFIG_KEY_MAX_CROSS_ANGLE]
+    frames = frames_of(include=without(CourtLine.NEAR_ATTACK_LINE))
+    for index, frame in enumerate(frames):
+        frame.append(whole if index % 2 == 0 else middle)
+    detection = detect(frames, **{CONFIG_KEY_MERGE_TOLERANCE: TIGHT_MERGE_TOLERANCE})
+    assert CourtLine.NEAR_ATTACK_LINE in detection.lines
+    assert detection.is_resolved
+    assert refusals(detection) == []
+
+
+def test_halves_seeing_different_stretches_of_a_side_line_agree():
+    """The odd frames see only the middle of the left sideline: one line."""
+    full = left_side()
+    trim = 0.125
+    dx = full.end.x - full.start.x
+    dy = full.end.y - full.start.y
+    middle = LineSegment(
+        start=Point(x=full.start.x + trim * dx, y=full.start.y + trim * dy),
+        end=Point(x=full.end.x - trim * dx, y=full.end.y - trim * dy),
+    )
+    assert abs(full.start.x - middle.start.x) > DEFAULTS[CONFIG_KEY_MERGE_TOLERANCE]
+    frames = frames_of()
+    for frame in frames[1::2]:
+        frame[frame.index(full)] = middle
+    detection = detect(frames)
+    assert detection.is_resolved
+    assert refusals(detection) == []
+
+
+def test_an_unresolved_clip_is_returned_as_is_whatever_its_halves_find():
+    """Far baseline in the odd frames only: the whole lacks it, the odd half has it."""
+    row = court_rows()[CourtLine.FAR_BASELINE]
+    frames = frames_of()
+    for frame in frames[0::2]:
+        frame.remove(court_cross(row))
+    detection = detect(frames)
+    assert not detection.is_resolved
+    assert refusals(detection) == []
+
+
+# -- confidence ---------------------------------------------------------------
+
+
+def test_confidence_is_the_smallest_part_not_the_average():
+    """One line missing caps it at coverage; fit and support are both near one."""
+    lines = len(CourtModel().court_lines())
+    detection = detect(frames_of(include=without(CourtLine.CENTRE_LINE)))
+    assert detection.confidence == pytest.approx((lines - 1) / lines)
+
+
 # -- integration: the real Hough detector against a drawn court ---------------
 #
 # OpenCV is requested through a fixture, never imported at module level: a
@@ -622,6 +1420,14 @@ def cv2():
 
 
 @pytest.fixture
+def hough(cv2):
+    """The OpenCV seam module, imported only once OpenCV is known present."""
+    from src.court import hough as module
+
+    return module
+
+
+@pytest.fixture
 def drawn_court(cv2, tmp_path: Path) -> list[Path]:
     """Draw a court under the reference camera, plus the net's lower edge."""
     np = pytest.importorskip("numpy", reason="numpy is not installed")
@@ -630,16 +1436,13 @@ def drawn_court(cv2, tmp_path: Path) -> list[Path]:
     paths: list[Path] = []
     for index in range(4):
         image = np.full((FRAME.height, FRAME.width, 3), 40, dtype=np.uint8)
-        for row in rows.values():
-            cv2.line(image, (200, int(row)), (1080, int(row)), (235, 235, 235), 2)
-        # The impostor: a long clean horizontal off the floor plane.
-        cv2.line(
-            image,
-            (200, int(NET_EDGE_Y)),
-            (1080, int(NET_EDGE_Y)),
-            (235, 235, 235),
-            2,
-        )
+        # Side line to side line, as painted; the impostor too, so that only
+        # the camera model can refuse it.
+        for row in [*rows.values(), NET_EDGE_Y]:
+            left, right = court_span(row)
+            cv2.line(
+                image, (int(left), int(row)), (int(right), int(row)), (235, 235, 235), 2
+            )
         for segment in (left_side(), right_side()):
             cv2.line(
                 image,
@@ -654,27 +1457,103 @@ def drawn_court(cv2, tmp_path: Path) -> list[Path]:
     return paths
 
 
-def test_the_hough_detector_finds_segments(drawn_court: list[Path], cv2):
-    from src.court.hough import HoughLineDetector
-
+def test_the_hough_detector_finds_segments(drawn_court: list[Path], cv2, hough):
     image = cv2.imread(str(drawn_court[0]))
-    assert HoughLineDetector(StubHoughConfig()).detect(image)
+    assert hough.HoughLineDetector(StubHoughConfig(hough)).detect(image)
 
 
-def test_the_hough_detector_rejects_a_frame_of_the_wrong_shape(cv2):
+def test_the_hough_detector_rejects_a_frame_of_the_wrong_shape(hough):
     import numpy as np
 
-    from src.court.hough import HoughLineDetector
-
-    with pytest.raises(CourtError):
-        HoughLineDetector(StubHoughConfig()).detect(np.zeros((2, 2, 2, 2)))
+    with pytest.raises(CourtError, match="expected a 2D or 3D frame"):
+        hough.HoughLineDetector(StubHoughConfig(hough)).detect(np.zeros((2, 2, 2, 2)))
 
 
-def test_the_hough_detector_rejects_no_frame(cv2):
-    from src.court.hough import HoughLineDetector
+def test_the_hough_detector_rejects_no_frame(hough):
+    with pytest.raises(CourtError, match="no frame was given"):
+        hough.HoughLineDetector(StubHoughConfig(hough)).detect(None)
 
-    with pytest.raises(CourtError):
-        HoughLineDetector(StubHoughConfig()).detect(None)
+
+# -- the OpenCV detector's keys -----------------------------------------------
+
+HOUGH_KEYS = sorted(HOUGH_VALUES)
+
+# Not a whole number, each for its own reason: a boolean is an int to Python,
+# 60.7 would truncate under int(), and 60.0 is whole in value but not in type.
+NOT_WHOLE = [True, False, 60.7, 60.0, "60", None]
+
+
+@pytest.mark.parametrize("name", HOUGH_KEYS)
+def test_an_unset_hough_key_fails_at_construction_naming_it(hough, name: str):
+    key = getattr(hough, name)
+    with pytest.raises(CourtError, match=f"^{re.escape(key)} is not available"):
+        hough.HoughLineDetector(StubHoughConfig(hough, **{name: UNSET}))
+
+
+@pytest.mark.parametrize("value", NOT_WHOLE, ids=repr)
+@pytest.mark.parametrize("name", HOUGH_KEYS)
+def test_a_hough_key_that_is_not_a_whole_number_fails_naming_it(
+    hough, name: str, value: object
+):
+    key = getattr(hough, name)
+    with pytest.raises(
+        CourtError, match=f"^{re.escape(key)} must be a whole number"
+    ):
+        hough.HoughLineDetector(StubHoughConfig(hough, **{name: value}))
+
+
+def test_the_shipped_hough_values_are_accepted(hough):
+    detector = hough.HoughLineDetector(StubHoughConfig(hough))
+    for value in HOUGH_VALUES.values():
+        assert str(value) in repr(detector)
+
+
+@pytest.mark.parametrize("value", [0, -1])
+def test_a_canny_low_of_zero_or_less_fails_naming_the_key(hough, value: int):
+    with pytest.raises(
+        CourtError, match=f"^{re.escape(hough.CONFIG_KEY_CANNY_LOW)} must be positive"
+    ):
+        hough.HoughLineDetector(
+            StubHoughConfig(hough, CONFIG_KEY_CANNY_LOW=value, CONFIG_KEY_CANNY_HIGH=180)
+        )
+
+
+@pytest.mark.parametrize("offset", [0, -1])
+def test_canny_high_must_exceed_canny_low(hough, offset: int):
+    low = HOUGH_VALUES["CONFIG_KEY_CANNY_LOW"]
+    expected = (
+        f"^{re.escape(hough.CONFIG_KEY_CANNY_HIGH)} must exceed "
+        f"{re.escape(hough.CONFIG_KEY_CANNY_LOW)}"
+    )
+    with pytest.raises(CourtError, match=expected):
+        hough.HoughLineDetector(
+            StubHoughConfig(hough, CONFIG_KEY_CANNY_HIGH=low + offset)
+        )
+
+
+def test_canny_high_one_above_low_is_accepted(hough):
+    low = HOUGH_VALUES["CONFIG_KEY_CANNY_LOW"]
+    hough.HoughLineDetector(StubHoughConfig(hough, CONFIG_KEY_CANNY_HIGH=low + 1))
+
+
+@pytest.mark.parametrize(
+    "name", ["CONFIG_KEY_HOUGH_THRESHOLD", "CONFIG_KEY_HOUGH_MIN_LENGTH"]
+)
+def test_a_zero_hough_count_fails_naming_the_key(hough, name: str):
+    key = getattr(hough, name)
+    with pytest.raises(CourtError, match=f"^{re.escape(key)} must be positive"):
+        hough.HoughLineDetector(StubHoughConfig(hough, **{name: 0}))
+
+
+def test_a_negative_hough_gap_fails_naming_the_key(hough):
+    key = hough.CONFIG_KEY_HOUGH_MAX_GAP
+    with pytest.raises(CourtError, match=f"^{re.escape(key)} must not be negative"):
+        hough.HoughLineDetector(StubHoughConfig(hough, CONFIG_KEY_HOUGH_MAX_GAP=-1))
+
+
+def test_a_hough_gap_of_zero_is_accepted(hough):
+    """Zero means fragments are never bridged, which is strict, not wrong."""
+    hough.HoughLineDetector(StubHoughConfig(hough, CONFIG_KEY_HOUGH_MAX_GAP=0))
 
 
 def test_the_cli_resolves_a_drawn_court(drawn_court: list[Path], capsys):

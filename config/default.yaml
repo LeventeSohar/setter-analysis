@@ -28,8 +28,15 @@ court:
   min_side_angle_degrees: 50.0
   # How close two fragments must be to be pieces of one painted line: image
   # row for a cross line, perpendicular distance from the origin for a side
-  # line. A Hough transform splits every real line into fragments.
-  merge_tolerance_pixels: 14.0
+  # line. A Hough transform splits every real line into fragments. Every
+  # sampling of rally_0001 and rally_0011 labels correctly from 6 to 12; at 14
+  # rally_0011's far baseline (row 304) merges into the net (centre 289).
+  merge_tolerance_pixels: 10.0
+  # How far the even and the odd half of the frames may place a line from
+  # where all the frames place it, measured where it crosses the frame's
+  # centre, before the labelling is refused. Correct labellings of both clips
+  # stay within 1.8 px; every wrong one put some line 13.7 px or more away.
+  max_sample_disagreement_pixels: 5.0
   # A line must appear in at least this fraction of the sampled frames. The
   # camera is static, so a real line appears in nearly all of them; a player's
   # limb appears in a few.
@@ -38,6 +45,14 @@ court:
   # camera model puts it. The real court fits to 1.08px on the reference clip;
   # the net's lower edge costs 3.9px, so this margin is narrower than it looks.
   max_fit_residual_pixels: 2.5
+  # A cross line must cover at least this fraction of the width between the
+  # side lines at its row. Measured on rally_0001 and rally_0011: court lines
+  # cover 0.99 or more, the floor arrows 0.24-0.53.
+  min_cross_line_coverage_fraction: 0.8
+  # ...and must not run past both side lines by more than this fraction of that
+  # width (the smaller of the two overhangs). Court lines: 0.012 at most; the
+  # net's tape and edge and the banner: 0.16 or more.
+  max_cross_line_overhang_fraction: 0.05
 
   # -- the OpenCV line detector ----------------------------------------------
   canny_low: 60
@@ -166,9 +181,12 @@ setter:
   # setter. Must stay under the serve-receive fixture's thinnest fall gap,
   # 0.64 m with this window anchored at contact; on rally_0001 slot 5's tracks
   # end before the serve, so the setting position decides there. Starting value.
-  # Also how far a back-row track must close on the net after serve contact to
-  # veto the setting position; on rally_0001 the largest such close is 0.22 m.
   ambiguity_margin: 0.5
+  # Metres a back-row track must close on the net after serve contact to veto
+  # the setting position. Starting value, one clip: on rally_0001 the largest
+  # such close is 0.22 m (#17, no runner); the fixture's slot-5 setter run under
+  # a new track id closes 3.90 m. No back-row run on footage yet.
+  min_runner_close_metres: 0.5
 
 serve:
   # A server is off the floor when his box's foot edge sits more than this many

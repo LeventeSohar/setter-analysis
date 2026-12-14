@@ -8,7 +8,7 @@ The libero replaces the back-row middle, so its slot leaves two possible rotatio
 
 A candidate's distance to the setting zone (CourtModel.setting_zone_centre) is taken from two per-axis median positions, before and after, and its fall is the first minus the second. With serveContact in the dataset (FR-29), before is the formation — every observation from the first frame holding every slotted and disputed track up to contact — and after is the setter.convergence_window_seconds past contact, which is when a back-row setter runs. Without it the window runs from the formation's first frame and each candidate's observations in it are split into halves, as first built; on rally_0001 that window ended 1.3 s before the serve.
 
-A candidate not seen after contact has no fall; the falls are then not compared and only the setting position can decide. That was blind to one case — a back-row setter whose run FR-5 gave a new id while a front-row player stands at the setting position — so the setting position is vetoed by any analysed-side track, whatever its id, that starts behind the attack line after contact and closes on the net by more than setter.ambiguity_margin. The named track and the libero are exempt. It vetoes and never names. On rally_0001 the largest such close is 0.22 m (#17); on the fixture's slot-5 state with the setter's run moved to a new id it fires, where without it the slot-2 decoy was named.
+A candidate not seen after contact has no fall; the falls are then not compared and only the setting position can decide. That was blind to one case — a back-row setter whose run FR-5 gave a new id while a front-row player stands at the setting position — so the setting position is vetoed by any analysed-side track, whatever its id, that starts behind the attack line after contact and closes on the net by more than setter.min_runner_close_metres. The named track and the libero are exempt. It vetoes and never names. On rally_0001 the largest such close is 0.22 m (#17); on the fixture's slot-5 state with the setter's run moved to a new id it fires, where without it the slot-2 decoy was named.
 
 Why towards the zone, not the net: a front-row setter slides along the net to the setting position, which net distance cannot see (fixture state 3: 1.72 m towards the zone, -0.11 m towards the net). A setter chasing an off-target pass moves away from the zone instead — #11 on rally_0001 does — and the setting position names him.
 
@@ -59,7 +59,8 @@ Config
 
 setter.convergence_window_seconds  1.5  after serve contact; the set on rally_0001 is 1.57 s after it; the fixture's thinnest gap is 0.64 m
 setter.setting_zone_radius         1.5  metres; "already at the setting position"; starting value, one clip
-setter.ambiguity_margin            0.5  metres one fall must beat the other by; under the fixture's thinnest, 0.64; also how far a back-row runner must close on the net to veto
+setter.ambiguity_margin            0.5  metres one fall must beat the other by; under the fixture's thinnest, 0.64
+setter.min_runner_close_metres     0.5  metres a back-row runner must close on the net to veto; above rally_0001's largest, 0.22; starting value, one clip
 
 CLI
 

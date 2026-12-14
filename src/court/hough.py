@@ -41,14 +41,16 @@ class HoughLineDetector:
 
     def __init__(self, config: ConfigLike) -> None:
         """Read every threshold up front so an unset key fails here, not mid-clip."""
-        self._canny_low = int(config.get(CONFIG_KEY_CANNY_LOW))
-        self._canny_high = int(config.get(CONFIG_KEY_CANNY_HIGH))
-        self._threshold = int(config.get(CONFIG_KEY_HOUGH_THRESHOLD))
-        self._min_length = int(config.get(CONFIG_KEY_HOUGH_MIN_LENGTH))
-        self._max_gap = int(config.get(CONFIG_KEY_HOUGH_MAX_GAP))
+        self._canny_low = _read_whole(config, CONFIG_KEY_CANNY_LOW)
+        self._canny_high = _read_whole(config, CONFIG_KEY_CANNY_HIGH)
+        self._threshold = _read_whole(config, CONFIG_KEY_HOUGH_THRESHOLD)
+        self._min_length = _read_whole(config, CONFIG_KEY_HOUGH_MIN_LENGTH)
+        self._max_gap = _read_whole(config, CONFIG_KEY_HOUGH_MAX_GAP)
 
-        if self._canny_low <= 0 or self._canny_high <= 0:
-            raise CourtError("canny thresholds must be positive")
+        if self._canny_low <= 0:
+            raise CourtError(
+                f"{CONFIG_KEY_CANNY_LOW} must be positive, got {self._canny_low}"
+            )
         if self._canny_high <= self._canny_low:
             raise CourtError(
                 f"{CONFIG_KEY_CANNY_HIGH} must exceed {CONFIG_KEY_CANNY_LOW}, "
@@ -116,3 +118,17 @@ class HoughLineDetector:
             f"threshold={self._threshold}, min_length={self._min_length}, "
             f"max_gap={self._max_gap})"
         )
+
+def _read_whole(config: ConfigLike, key: str) -> int:
+    """Read one whole number, turning any failure into this stage's error.
+
+    ``int()`` would truncate 60.7 to 60 and read ``true`` as 1, so a value that
+    is not already a whole number is refused rather than converted.
+    """
+    try:
+        value = config.get(key)
+    except Exception as error:
+        raise CourtError(f"{key} is not available: {error}") from error
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise CourtError(f"{key} must be a whole number, got {value!r}")
+    return value

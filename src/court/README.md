@@ -55,27 +55,52 @@ frame. Two details here were each a bug first:
 - **Cross lines group by image row; side lines group by `rho`.** The midpoints
   of fragments of a steep line are spread along it, so they never group — the
   reference clip's left sideline had midpoints spread over 93 px against a
-  14 px tolerance. `rho`, the perpendicular distance from the origin, is the
+  14 px tolerance (now 10). `rho`, the perpendicular distance from the origin, is the
   same for every piece of one line. But for a near-horizontal line `rho` is a
   small angle multiplied by a large x, so it moves several pixels for a tilt
   invisible to the eye; there the row is steadier.
 - **A fragment joins a group by its distance to the group's centre, not to the
   last member added.** Chained to the last member, 2149 fragments a few pixels
   apart walked one group across four court lines and the net.
+- **Side lines leaning opposite ways are grouped apart.** `rho` discards the
+  leaning, and on rally_0011 one fragment leaning the other way shared the left
+  sideline's `rho`; the line joining their furthest endpoints ran through a
+  player.
 
 Length is then checked on the reassembled extent, never on a fragment. Filtered
 per fragment, the sidelines of a drawn test court were discarded at 124–176 px
 against a 192 px minimum while the real lines were 466 px long.
 
+## Two checks beyond the camera fit
+
+Added 2026-12-14, when the second clip, rally_0011, was labelled wrongly at a
+higher confidence than its true court. With about fourteen horizontals in the
+band, some wrong set of four or five fits one camera by chance.
+
+- **A cross line must span the court.** It covers at least
+  `court.min_cross_line_coverage_fraction` of the width between the side lines
+  at its row (court lines 0.99+, floor arrows 0.24-0.53) and runs past *both*
+  side lines by at most `court.max_cross_line_overhang_fraction` of it (court
+  lines 0.012 at most, the net and banner 0.16+). One side only is allowed.
+- **A labelling must not change with the frames sampled.** The frames are
+  labelled again as an even and an odd half. A line either half misses, adds,
+  or places more than `court.max_sample_disagreement_pixels` away, measured
+  where it crosses the frame's centre, refuses the detection: unresolved,
+  confidence zero, lines kept. One frame cannot be split and scores zero.
+
 ## Config keys
 
 Classification: `court.min_line_length_fraction`, `court.max_cross_angle_degrees`,
 `court.min_side_angle_degrees`, `court.merge_tolerance_pixels`,
-`court.min_frame_support`, `court.max_fit_residual_pixels`.
+`court.min_frame_support`, `court.max_fit_residual_pixels`,
+`court.min_cross_line_coverage_fraction`, `court.max_cross_line_overhang_fraction`,
+`court.max_sample_disagreement_pixels`. Each is read as a finite number, never
+a boolean, and a bad value raises `CourtError` naming the key.
 
 The OpenCV detector reads its own five: `court.canny_low`, `court.canny_high`,
 `court.hough_threshold`, `court.hough_min_length_pixels`,
-`court.hough_max_gap_pixels`.
+`court.hough_max_gap_pixels`, each a whole number: a float or a boolean is
+refused rather than truncated.
 
 All are **starting values tuned against one clip**, not validated thresholds.
 `max_fit_residual_pixels` is the one that matters: at 2.5 px it accepts the real

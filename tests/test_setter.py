@@ -69,6 +69,7 @@ from src.setter.cli import (
 from src.setter.identifier import (
     CONFIG_KEY_AMBIGUITY_MARGIN,
     CONFIG_KEY_CONVERGENCE_WINDOW,
+    CONFIG_KEY_MIN_RUNNER_CLOSE,
     CONFIG_KEY_SETTING_ZONE_RADIUS,
     Candidate,
     Route,
@@ -88,20 +89,28 @@ ALL_KEYS = (
     CONFIG_KEY_CONVERGENCE_WINDOW,
     CONFIG_KEY_SETTING_ZONE_RADIUS,
     CONFIG_KEY_AMBIGUITY_MARGIN,
+    CONFIG_KEY_MIN_RUNNER_CLOSE,
 )
 
 # Test thresholds: round, so "exactly at the threshold" is exact.
 WINDOW_SECONDS = 1.0
 RADIUS = 1.0
 MARGIN = 0.5
+# The runner check's own threshold. Deliberately not MARGIN, so a test of the
+# veto cannot pass while the stage reads the ambiguity margin instead.
+RUNNER_CLOSE = 2 * MARGIN
 SETTINGS: dict[str, object] = {
     CONFIG_KEY_CONVERGENCE_WINDOW: WINDOW_SECONDS,
     CONFIG_KEY_SETTING_ZONE_RADIUS: RADIUS,
     CONFIG_KEY_AMBIGUITY_MARGIN: MARGIN,
+    CONFIG_KEY_MIN_RUNNER_CLOSE: RUNNER_CLOSE,
 }
 
 # The shipped values in config/default.yaml, for the fixture tests. Starting
-# values; the margin must stay under the fixture's thinnest decisive fall, which
+# values; the runner close must sit between rally_0001's largest non-runner
+# close and the fixture runner's, which
+# test_the_shipped_runner_close_sits_between_rally_0001_and_the_fixture_runner
+# checks; the margin must stay under the fixture's thinnest decisive fall, which
 # test_the_shipped_margin_sits_under_the_fixture_s_thinnest_decisive_gap checks
 # rather than trusting this comment, and
 # test_the_shipped_values_here_are_the_ones_in_the_config_file checks they have
@@ -110,6 +119,7 @@ SHIPPED: dict[str, object] = {
     CONFIG_KEY_CONVERGENCE_WINDOW: 1.5,
     CONFIG_KEY_SETTING_ZONE_RADIUS: 1.5,
     CONFIG_KEY_AMBIGUITY_MARGIN: 0.5,
+    CONFIG_KEY_MIN_RUNNER_CLOSE: 0.5,
 }
 
 # A test frame rate, round so the window's last frame is exact.
@@ -370,7 +380,7 @@ def as_fr9_writes_it(dataset: Dataset) -> Dataset:
 # =============================================================================
 
 
-def test_construction_reads_exactly_its_three_keys() -> None:
+def test_construction_reads_exactly_its_four_keys() -> None:
     config = StubConfig(SETTINGS)
     SetterIdentifier(config)
     assert sorted(config.requested) == sorted(ALL_KEYS)
@@ -1201,7 +1211,7 @@ def test_a_disputed_slot_with_one_track_lost_at_contact_has_no_fall() -> None:
 # "So when the setting position decides with a serve contact, every other track
 # of the analysed side is checked, whatever its id: one that starts behind the
 # attack line after contact and closes on the net by more than
-# setter.ambiguity_margin vetoes the answer ... It never names anyone."
+# setter.min_runner_close_metres vetoes the answer ... It never names anyone."
 
 RUNNER = 99
 # Behind the attack line by a clear stretch, on the near side.
@@ -1262,7 +1272,7 @@ def test_with_no_runner_the_setting_position_names_the_candidate_at_the_zone() -
 
 
 def test_a_back_row_track_closing_on_the_net_vetoes_the_setting_position() -> None:
-    fall = 2 * MARGIN
+    fall = 2 * RUNNER_CLOSE
     result = stage().identify(named_by_position(runner(closes(RUNNER_START, fall))))
     assert not result.is_resolved
     assert result.setter_track is None
@@ -1278,11 +1288,11 @@ def test_a_back_row_track_closing_on_the_net_vetoes_the_setting_position() -> No
 def test_every_runner_is_named_in_the_veto() -> None:
     second, other_start = RUNNER + 1, RUNNER_START - RADIUS
     result = stage().identify(named_by_position(
-        runner(closes(RUNNER_START, 2 * MARGIN)),
-        runner(closes(other_start, 3 * MARGIN), track=second),
+        runner(closes(RUNNER_START, 2 * RUNNER_CLOSE)),
+        runner(closes(other_start, 3 * RUNNER_CLOSE), track=second),
     ))
     assert result.notes[-1] == runner_note(
-        (RUNNER, RUNNER_START, 2 * MARGIN), (second, other_start, 3 * MARGIN)
+        (RUNNER, RUNNER_START, 2 * RUNNER_CLOSE), (second, other_start, 3 * RUNNER_CLOSE)
     )
 
 
@@ -1294,16 +1304,16 @@ def test_a_slotted_track_that_is_no_candidate_vetoes_too() -> None:
         BACK_CANDIDATE: seen_only(still(FAR_AWAY), range(0, CONTACT + 1)),
         other: lambda f: (
             off_net(RUNNER_START) if f < AFTER_FRAMES[AFTER_HALF]
-            else off_net(RUNNER_START - 2 * MARGIN)
+            else off_net(RUNNER_START - 2 * RUNNER_CLOSE)
         ),
     })
     result = stage().identify(anchored(build(entries)))
     assert not result.is_resolved
-    assert result.notes[-1] == runner_note((track_id(other), RUNNER_START, 2 * MARGIN))
+    assert result.notes[-1] == runner_note((track_id(other), RUNNER_START, 2 * RUNNER_CLOSE))
 
 
-def test_closing_by_exactly_the_margin_does_not_veto() -> None:
-    result = stage().identify(named_by_position(runner(closes(RUNNER_START, MARGIN))))
+def test_closing_by_exactly_the_runner_close_does_not_veto() -> None:
+    result = stage().identify(named_by_position(runner(closes(RUNNER_START, RUNNER_CLOSE))))
     assert result.is_resolved
     assert result.setter_slot == FRONT_CANDIDATE
 
@@ -1315,8 +1325,9 @@ def test_closing_by_exactly_the_margin_does_not_veto() -> None:
 def test_a_track_starting_in_the_front_row_does_not_veto_however_far_it_closes(
     start: float,
 ) -> None:
-    result = stage().identify(named_by_position(runner(closes(start, start / 2))))
-    assert start / 2 > MARGIN
+    fall = 3 * start / 4
+    assert fall > RUNNER_CLOSE
+    result = stage().identify(named_by_position(runner(closes(start, fall))))
     assert result.is_resolved
     assert result.setter_slot == FRONT_CANDIDATE
 
@@ -1331,7 +1342,7 @@ def test_a_track_starting_just_behind_the_attack_line_does_veto() -> None:
 def test_a_track_seen_once_after_contact_does_not_veto() -> None:
     """One reading has no two halves. Its run before contact is not looked at."""
     path = lambda f: off_net(RUNNER_START) if f <= CONTACT else (
-        off_net(RUNNER_START - 4 * MARGIN) if f == CONTACT + 1 else None
+        off_net(RUNNER_START - 4 * RUNNER_CLOSE) if f == CONTACT + 1 else None
     )
     result = stage().identify(named_by_position(runner(path)))
     assert result.is_resolved
@@ -1340,14 +1351,14 @@ def test_a_track_seen_once_after_contact_does_not_veto() -> None:
 
 def test_a_track_seen_exactly_twice_after_contact_does_veto() -> None:
     frames = (CONTACT + 1, AFTER_LAST)
-    result = stage().identify(named_by_position(runner(closes(RUNNER_START, 2 * MARGIN, frames))))
+    result = stage().identify(named_by_position(runner(closes(RUNNER_START, 2 * RUNNER_CLOSE, frames))))
     assert not result.is_resolved
-    assert result.notes[-1] == runner_note((RUNNER, RUNNER_START, 2 * MARGIN))
+    assert result.notes[-1] == runner_note((RUNNER, RUNNER_START, 2 * RUNNER_CLOSE))
 
 
 def test_a_run_after_the_anchored_window_does_not_veto() -> None:
     later = range(AFTER_LAST + 1, len(CLIP))
-    result = stage().identify(named_by_position(runner(closes(RUNNER_START, 2 * MARGIN, later))))
+    result = stage().identify(named_by_position(runner(closes(RUNNER_START, 2 * RUNNER_CLOSE, later))))
     assert result.is_resolved
 
 
@@ -1360,7 +1371,7 @@ def closes_from_contact(start: float, fall: float) -> Path_:
 @pytest.mark.parametrize("slotted", [True, False], ids=["the-slotted-libero", "a-libero-fragment"])
 def test_a_libero_closing_on_the_net_from_the_back_row_does_not_veto(slotted: bool) -> None:
     """The libero is never the setter, so its run is no evidence of one."""
-    run = closes_from_contact(RUNNER_START, 2 * MARGIN)
+    run = closes_from_contact(RUNNER_START, 2 * RUNNER_CLOSE)
     if slotted:
         entries = lineup_entries({
             FRONT_CANDIDATE: still(RADIUS / 4),
@@ -1384,10 +1395,10 @@ def test_a_runner_with_any_role_but_libero_still_vetoes(role: Optional[PlayerRol
     marked UNKNOWN, which FR-9's dispute makes part of the formation, does not
     move the formation's first frame past contact."""
     result = stage().identify(named_by_position(
-        (Player(RUNNER, team=NEAR, role=role), closes_from_contact(RUNNER_START, 2 * MARGIN))
+        (Player(RUNNER, team=NEAR, role=role), closes_from_contact(RUNNER_START, 2 * RUNNER_CLOSE))
     ))
     assert not result.is_resolved
-    assert result.notes[-1] == runner_note((RUNNER, RUNNER_START, 2 * MARGIN))
+    assert result.notes[-1] == runner_note((RUNNER, RUNNER_START, 2 * RUNNER_CLOSE))
 
 
 def test_the_losing_candidate_closing_from_the_back_row_vetoes() -> None:
@@ -1397,7 +1408,7 @@ def test_the_losing_candidate_closing_from_the_back_row_vetoes() -> None:
     the net from behind the attack line."""
     to_zone = FAR_AWAY
     depth = COURT.attack_line_distance + RADIUS
-    nearer = depth - 2 * MARGIN
+    nearer = depth - 2 * RUNNER_CLOSE
     assert nearer > COURT.setting_zone_net_distance
 
     def on_circle(net_distance: float) -> Point:
@@ -1424,7 +1435,7 @@ def test_the_losing_candidate_closing_from_the_back_row_vetoes() -> None:
 def test_the_named_track_itself_cannot_veto() -> None:
     """The candidate at the zone is named on where it started; running in from
     the back row after contact is not held against it."""
-    named = lambda f: at(RADIUS / 4) if f <= CONTACT else closes(RUNNER_START, 2 * MARGIN)(f)
+    named = lambda f: at(RADIUS / 4) if f <= CONTACT else closes(RUNNER_START, 2 * RUNNER_CLOSE)(f)
     entries = lineup_entries({
         FRONT_CANDIDATE: named,
         BACK_CANDIDATE: seen_only(still(FAR_AWAY), range(0, CONTACT + 1)),
@@ -1437,7 +1448,7 @@ def test_the_named_track_itself_cannot_veto() -> None:
 
 @pytest.mark.parametrize("team", [FAR, None], ids=["far-team", "no-team"])
 def test_a_runner_off_the_analysed_side_does_not_veto(team: Optional[CourtSide]) -> None:
-    result = stage().identify(named_by_position(runner(closes(RUNNER_START, 2 * MARGIN), team=team)))
+    result = stage().identify(named_by_position(runner(closes(RUNNER_START, 2 * RUNNER_CLOSE), team=team)))
     assert result.is_resolved
     assert result.setter_slot == FRONT_CANDIDATE
 
@@ -1445,7 +1456,7 @@ def test_a_runner_off_the_analysed_side_does_not_veto(team: Optional[CourtSide])
 def test_without_serve_contact_a_runner_does_not_veto() -> None:
     """It never runs without a contact. Here the fallback window holds the
     formation, both candidates are measured, and the setting position decides."""
-    result = stage().identify(named_by_position(runner(closes(RUNNER_START, 2 * MARGIN)), contact=None))
+    result = stage().identify(named_by_position(runner(closes(RUNNER_START, 2 * RUNNER_CLOSE)), contact=None))
     assert result.is_resolved
     assert result.route is Route.SETTING_POSITION
     assert result.notes[0].endswith("the dataset has no serve contact")
@@ -1457,7 +1468,7 @@ def test_a_runner_does_not_veto_the_convergence_route() -> None:
             FRONT_CANDIDATE: runs_at_contact(FAR_AWAY, RADIUS / 4),
             BACK_CANDIDATE: still(FAR_AWAY),
         }),
-        runner(closes(RUNNER_START, 2 * MARGIN)),
+        runner(closes(RUNNER_START, 2 * RUNNER_CLOSE)),
     ]))
     result = stage().identify(dataset)
     assert result.is_resolved
@@ -1523,6 +1534,111 @@ def test_a_setter_whose_run_continues_on_a_new_track_vetoes_the_decoy() -> None:
     assert result.setter_slot is None
     assert result.notes[-1].startswith(runner_note())
     assert f"track {NEW_TRACK} from " in result.notes[-1]
+
+
+# -- the runner's close has its own key ---------------------------------------
+#
+# "The runner's close has its own key, apart from setter.ambiguity_margin: one
+# compares two candidates' falls, the other judges one track's run."
+#
+# The shipped file sets both to 0.5, so only the test thresholds, where
+# RUNNER_CLOSE is not MARGIN, can tell which one the stage reads.
+
+# From config/default.yaml's comment on setter.min_runner_close_metres, measured
+# on rally_0001: the largest close on the net by a back-row track after serve
+# contact, #17, who is no runner. The shipped key must sit above it.
+RALLY_0001_LARGEST_NON_RUNNER_CLOSE = 0.22
+# From the same comment: the fixture's state-5 setter, his run moved to a new
+# track id, closes this far, to the note's two decimals. The shipped key must sit
+# below it. test_the_fixture_runner_closes_what_the_config_file_says checks it.
+FIXTURE_RUNNER_CLOSE = 3.90
+# Half the last decimal the note prints, so a threshold this far either side of
+# FIXTURE_RUNNER_CLOSE is on a known side of the true close.
+NOTE_ROUNDING = 0.005
+
+
+def test_a_close_past_the_margin_but_short_of_the_runner_close_does_not_veto() -> None:
+    close = (MARGIN + RUNNER_CLOSE) / 2
+    assert MARGIN < close < RUNNER_CLOSE
+    result = stage().identify(named_by_position(runner(closes(RUNNER_START, close))))
+    assert result.is_resolved
+    assert result.setter_slot == FRONT_CANDIDATE
+
+
+def test_a_close_past_a_runner_close_set_under_the_margin_vetoes() -> None:
+    low = MARGIN / 2
+    close = (low + MARGIN) / 2
+    assert low < close < MARGIN
+    result = stage(**{CONFIG_KEY_MIN_RUNNER_CLOSE: low}).identify(
+        named_by_position(runner(closes(RUNNER_START, close)))
+    )
+    assert not result.is_resolved
+    assert result.notes[-1] == runner_note((RUNNER, RUNNER_START, close))
+
+
+@pytest.mark.parametrize(
+    "margin", [MARGIN / 4, MARGIN, 4 * MARGIN], ids=["small-margin", "test-margin", "large-margin"]
+)
+@pytest.mark.parametrize(
+    "close", [RUNNER_CLOSE, 2 * RUNNER_CLOSE], ids=["exactly-the-runner-close", "past-it"]
+)
+def test_changing_the_ambiguity_margin_does_not_move_the_veto(margin: float, close: float) -> None:
+    result = stage(**{CONFIG_KEY_AMBIGUITY_MARGIN: margin}).identify(
+        named_by_position(runner(closes(RUNNER_START, close)))
+    )
+    assert result.is_resolved is (close <= RUNNER_CLOSE)
+
+
+@pytest.mark.parametrize(
+    "runner_close", [MARGIN / 4, MARGIN, 4 * MARGIN], ids=["small", "equal-to-margin", "large"]
+)
+@pytest.mark.parametrize(
+    "gap_in_margins, decides", [(1.0, True), (0.5, False), (1.5, True)],
+    ids=["exactly-the-margin", "under-it", "past-it"],
+)
+def test_changing_the_runner_close_does_not_move_the_fall_comparison(
+    runner_close: float, gap_in_margins: float, decides: bool
+) -> None:
+    result = stage(**{CONFIG_KEY_MIN_RUNNER_CLOSE: runner_close}).identify(lineup({
+        FRONT_CANDIDATE: approach(FAR_AWAY, FAR_AWAY - gap_in_margins * MARGIN),
+        BACK_CANDIDATE: still(FAR_AWAY),
+    }))
+    assert (result.route is Route.CONVERGENCE) is decides
+    if decides:
+        assert result.confidence == pytest.approx(gap_in_margins - 1.0)
+        assert result.notes[-1].endswith(f"against a margin of {MARGIN:g} m")
+
+
+def test_the_shipped_runner_close_sits_between_rally_0001_and_the_fixture_runner() -> None:
+    shipped = SHIPPED[CONFIG_KEY_MIN_RUNNER_CLOSE]
+    assert RALLY_0001_LARGEST_NON_RUNNER_CLOSE < shipped < FIXTURE_RUNNER_CLOSE
+
+
+def test_the_fixture_runner_closes_what_the_config_file_says() -> None:
+    result = shipped_stage().identify(
+        fixture_with_setter_lost_at_contact(LOST_SETTER_STATE, keep_new_track=True)
+    )
+    assert not result.is_resolved
+    assert re.search(
+        rf"track {NEW_TRACK} from [0-9.]+ m off the net, closing "
+        rf"{re.escape(f'{FIXTURE_RUNNER_CLOSE:.2f}')} m$",
+        result.notes[-1],
+    )
+
+
+@pytest.mark.parametrize("vetoes", [True, False], ids=["key-under-the-close", "key-over-the-close"])
+def test_the_runner_close_alone_decides_whether_the_fixture_runner_vetoes(vetoes: bool) -> None:
+    """The margin stays at its shipped value; only the runner key moves, to
+    either side of the run the fixture makes."""
+    sign = -1 if vetoes else 1
+    threshold = FIXTURE_RUNNER_CLOSE + sign * 2 * NOTE_ROUNDING
+    identifier = SetterIdentifier(StubConfig({**SHIPPED, CONFIG_KEY_MIN_RUNNER_CLOSE: threshold}))
+    result = identifier.identify(
+        fixture_with_setter_lost_at_contact(LOST_SETTER_STATE, keep_new_track=True)
+    )
+    assert result.is_resolved is not vetoes
+    if not vetoes:
+        assert result.setter_slot == serve_receive_5_1.DECOY_SLOT
 
 
 # -- rule 1: the fall beats the other's by the margin -------------------------
