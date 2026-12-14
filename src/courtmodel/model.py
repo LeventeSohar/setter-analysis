@@ -44,7 +44,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Optional
 
-from src.dataset.schema import CourtSide, Point
+from src.dataset.schema import CourtSide, PlayerRole, Point
 
 SLOT_COUNT = 6
 FRONT_ROW_SLOTS = frozenset({2, 3, 4})
@@ -53,6 +53,19 @@ BACK_ROW_SLOTS = frozenset({1, 5, 6})
 # Slot numbers indexed by band from the team's left, per row.
 _FRONT_ROW_BY_BAND = (4, 3, 2)
 _BACK_ROW_BY_BAND = (5, 6, 1)
+
+# The fixed 5-1 lineup order, as a coach writes the lineup sheet. Setter and
+# opposite three apart, the two outsides three apart, the two middles three
+# apart. Only the rotation offset varies between clips, which is what lets one
+# identified player name all six.
+LINEUP_ROLES = (
+    PlayerRole.SETTER,
+    PlayerRole.OUTSIDE,
+    PlayerRole.MIDDLE,
+    PlayerRole.OPPOSITE,
+    PlayerRole.OUTSIDE,
+    PlayerRole.MIDDLE,
+)
 
 class CourtLine(Enum):
     """The painted lines of a volleyball court.
@@ -114,6 +127,7 @@ class CourtModel:
     half_length: float = 9.0
     attack_line_distance: float = 3.0
     zone_count: int = 3
+    setting_zone_net_distance: float = 1.0
 
     @property
     def length(self) -> float:
@@ -141,6 +155,16 @@ class CourtModel:
 
     def distance_to_net(self, position: Point) -> float:
         return abs(position.y - self.net_y)
+
+    def is_behind_baseline(self, position: Point, side: CourtSide) -> bool:
+        """Return whether a position lies beyond a side's own baseline.
+
+        Where a server stands: behind the near baseline is ``y < 0``, behind the
+        far one ``y > length``. A position on the line is not behind it.
+        """
+        if side is CourtSide.NEAR:
+            return position.y < 0.0
+        return position.y > self.length
 
     def is_front_row(self, position: Point) -> bool:
         return self.distance_to_net(position) <= self.attack_line_distance
@@ -231,6 +255,88 @@ class CourtModel:
 
     def is_front_row_setter(self, rotation: int) -> bool:
         return self.setter_slot(rotation) in FRONT_ROW_SLOTS
+
+    def setting_zone_centre(self, side: CourtSide) -> Point:
+        """Return the point a side's setter sets from, in court metres.
+
+        The centre of the team's right band, ``setting_zone_net_distance`` from
+        the net. The team's right is the camera's right for the near side and
+        the camera's left for the far side, which is why the side is asked for.
+        """
+        right = self.zone_count - 1
+        camera_band = right if side is CourtSide.NEAR else self.zone_count - 1 - right
+        x = (camera_band + 0.5) * self.zone_width
+        if side is CourtSide.NEAR:
+            return Point(x=x, y=self.net_y - self.setting_zone_net_distance)
+        return Point(x=x, y=self.net_y + self.setting_zone_net_distance)
+
+    # -- The 5-1 lineup -------------------------------------------------------
+
+    def lineup_roles(self) -> tuple[PlayerRole, ...]:
+        """Return the 5-1 lineup order, setter first, as a lineup sheet is written."""
+        return LINEUP_ROLES
+
+    def slot_of_lineup_index(self, rotation: int, lineup_index: int) -> int:
+        """Return the slot one lineup member holds in a rotation.
+
+        The lineup rotates together, so every member sits a fixed number of
+        steps from the setter, whose slot is the rotation.
+        """
+        if not 0 <= lineup_index < len(LINEUP_ROLES):
+            raise ValueError(
+                f"lineup index must be 0-{len(LINEUP_ROLES) - 1}, got {lineup_index!r}"
+            )
+        setter_index = LINEUP_ROLES.index(PlayerRole.SETTER)
+        return self.rotate(self.setter_slot(rotation), setter_index - lineup_index)
+
+    def libero_slot(self, rotation: int) -> int:
+        """Return the slot the libero holds in a rotation.
+
+        The libero replaces the back-row middle. The two middles are three slots
+        apart and the front/back pairs are (1, 4), (2, 5) and (3, 6), so exactly
+        one middle is in the back row and this resolves without a choice.
+        """
+        middles = [
+            self.slot_of_lineup_index(rotation, index)
+            for index, role in enumerate(LINEUP_ROLES)
+            if role is PlayerRole.MIDDLE
+        ]
+        back = [slot for slot in middles if slot in BACK_ROW_SLOTS]
+        if len(back) != 1:
+            raise AssertionError(
+                f"rotation {rotation} puts {len(back)} middles in the back row, "
+                f"expected exactly one: middles at {middles}"
+            )
+        return back[0]
+
+    def candidate_rotations_for_libero_slot(self, slot: int) -> tuple[int, ...]:
+        """Return every rotation whose libero stands in ``slot``.
+
+        Two for a back-row slot, three apart, because the libero could be
+        standing in for either middle; one has a front-row setter and the other a
+        back-row setter. None for a front-row slot, where the libero may not be.
+        """
+        self._check_slot(slot)
+        return tuple(
+            rotation
+            for rotation in range(1, SLOT_COUNT + 1)
+            if self.libero_slot(rotation) == slot
+        )
+
+    def roles_by_slot(self, rotation: int) -> dict[int, PlayerRole]:
+        """Return the role in every slot of a rotation, the libero included.
+
+        The lineup order mapped onto the slots by the offset, with LIBERO in the
+        back-row middle's slot: that is the player on court, not the middle on
+        the sheet. All six roles are derived, never looked up — there is no
+        roster.
+        """
+        roles = {
+            self.slot_of_lineup_index(rotation, index): role
+            for index, role in enumerate(LINEUP_ROLES)
+        }
+        roles[self.libero_slot(rotation)] = PlayerRole.LIBERO
+        return roles
 
     # -- Internals ------------------------------------------------------------
 

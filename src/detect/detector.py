@@ -46,6 +46,7 @@ from src.dataset.schema import Point, Rect
 CONFIG_KEY_CONFIDENCE = "detector.confidence"
 CONFIG_KEY_MIN_BOX_HEIGHT = "detector.min_box_height_pixels"
 CONFIG_KEY_COURT_MARGIN = "detector.court_margin_metres"
+CONFIG_KEY_FAR_MARGIN = "detector.far_margin_metres"
 
 
 class DetectError(Exception):
@@ -143,6 +144,7 @@ class PlayerDetector:
         self._confidence = self._read(config, CONFIG_KEY_CONFIDENCE, 0.0, 1.0)
         self._min_box_height = self._read(config, CONFIG_KEY_MIN_BOX_HEIGHT, 0.0, None)
         self._court_margin = self._read(config, CONFIG_KEY_COURT_MARGIN, 0.0, None)
+        self._far_margin = self._read(config, CONFIG_KEY_FAR_MARGIN, 0.0, None)
 
     @property
     def court(self) -> CourtModel:
@@ -267,11 +269,16 @@ class PlayerDetector:
         zone. Rejecting them would lose real play; it is set in metres so it
         means the same thing at both ends of the court, which a pixel margin
         would not.
+
+        Behind the far baseline the margin is ``detector.far_margin_metres``
+        instead. Only the far team serves, and a jump-serving server's feet
+        project several metres further back while he is in the air, which is
+        the moment FR-29 needs him. The stands begin well beyond that.
         """
         margin = self._court_margin
         return (
             -margin <= position.x <= self._court.width + margin
-            and -margin <= position.y <= self._court.length + margin
+            and -margin <= position.y <= self._court.length + self._far_margin
         )
 
     def _notes(

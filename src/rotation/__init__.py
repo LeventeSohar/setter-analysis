@@ -5,6 +5,8 @@ from src.rotation.classifier import (
     RotationClassifier,
     RotationError,
     RotationResult,
+    ServeReceiveWindow,
+    apply_slots,
 )
 
 __all__ = [
@@ -12,4 +14,6 @@ __all__ = [
     "RotationClassifier",
     "RotationError",
     "RotationResult",
+    "ServeReceiveWindow",
+    "apply_slots",
 ]

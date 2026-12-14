@@ -8,6 +8,27 @@ other, so this file is the entire contract between them.
 Naming: Python attributes are ``snake_case`` and JSON keys are ``camelCase``.
 The conversion happens in ``to_dict`` and ``from_dict`` and nowhere else.
 
+SCHEMA 0.3.0, bumped 2026-12-12
+-------------------------------
+Two additions, both optional, so every 0.2.0 file reads unchanged and 0.2.0
+stays in ``SUPPORTED_SCHEMA_VERSIONS`` — the first backward-compatible bump.
+
+- ``Dataset.serve_contact``: the frame index of serve contact, as FR-29 finds it
+  from the server's jump. ``None`` until FR-29 has run, or when it could not
+  decide. Stored because FR-10 times the setter's run from it and must not
+  import the stage that found it.
+- ``PlayerObservation.track_id`` may be ``None``, meaning FR-5 has not run, as
+  ``team`` and ``role`` already work. This is what lets FR-2's untracked
+  detections be written as observations; nothing writes them yet.
+
+A 0.2.0 file read by this code has ``serve_contact`` None and every
+``track_id`` set; written back, it is a 0.3.0 file: ``to_dict`` always writes
+``SCHEMA_VERSION``, because the shape it writes is the current one.
+``Dataset.schema_version`` keeps the version the file was read as.
+
+``trackId`` must be present in both versions; 0.3.0 allows it to be null. A
+file with the key missing is malformed, not untracked.
+
 SCHEMA 0.2.0, bumped 2026-12-07
 -------------------------------
 Four changes, taken together so the version moves once:
@@ -44,10 +65,10 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Optional
 
-SCHEMA_VERSION = "0.2.0"
+SCHEMA_VERSION = "0.3.0"
 """Version written into every dataset file produced by this code"""
 
-SUPPORTED_SCHEMA_VERSIONS = frozenset({"0.2.0"})
+SUPPORTED_SCHEMA_VERSIONS = frozenset({"0.2.0", "0.3.0"})
 """Versions this reader can genuinely parse. Adding one is always deliberate."""
 
 
@@ -337,7 +358,7 @@ class PlayerObservation:
     """
 
     frame_index: int
-    track_id: int
+    track_id: Optional[int]
     bounding_box: Rect
     court_position: Point
 
@@ -355,7 +376,7 @@ class PlayerObservation:
         """Build a record from a plain dictionary."""
         return cls(
             frame_index=int(data["frameIndex"]),
-            track_id=int(data["trackId"]),
+            track_id=None if data["trackId"] is None else int(data["trackId"]),
             bounding_box=Rect.from_dict(data["boundingBox"]),
             court_position=Point.from_dict(data["courtPosition"]),
         )
@@ -432,12 +453,13 @@ class Dataset:
     observations: list[PlayerObservation] = field(default_factory=list)
     players: list[Player] = field(default_factory=list)
     teams: list[Team] = field(default_factory=list)
+    serve_contact: Optional[int] = None
     schema_version: str = SCHEMA_VERSION
 
     def to_dict(self) -> dict[str, Any]:
         """Return the whole dataset as a plain dictionary."""
         return {
-            "schemaVersion": self.schema_version,
+            "schemaVersion": SCHEMA_VERSION,
             "clip": self.clip.to_dict(),
             "calibration": (
                 None if self.calibration is None else self.calibration.to_dict()
@@ -448,6 +470,7 @@ class Dataset:
             ],
             "players": [player.to_dict() for player in self.players],
             "teams": [team.to_dict() for team in self.teams],
+            "serveContact": self.serve_contact,
         }
 
     @classmethod
@@ -472,6 +495,9 @@ class Dataset:
             ],
             players=[Player.from_dict(item) for item in data["players"]],
             teams=[Team.from_dict(item) for item in data["teams"]],
+            serve_contact=(
+                None if data.get("serveContact") is None else int(data["serveContact"])
+            ),
         )
 
     def analysed_team(self) -> Optional[Team]:

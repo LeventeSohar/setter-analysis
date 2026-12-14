@@ -66,7 +66,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from src.courtmodel.model import (
-    BACK_ROW_SLOTS,
     FRONT_ROW_SLOTS,
     SLOT_COUNT,
     CourtModel,
@@ -106,21 +105,15 @@ CALIBRATION_CONFIDENCE = 1.0
 # Track identities in serve order, as a lineup sheet is written.
 LINEUP_TRACK_IDS = (1, 2, 3, 4, 5, 6)
 
-# The fixed 5-1 lineup order. Setter and opposite three apart, the two outsides
-# three apart, the two middles three apart. Only the rotation offset varies
-# between clips, which is what lets one identified player name all six.
-EXPECTED_LINEUP_ROLES = (
-    PlayerRole.SETTER,
-    PlayerRole.OUTSIDE,
-    PlayerRole.MIDDLE,
-    PlayerRole.OPPOSITE,
-    PlayerRole.OUTSIDE,
-    PlayerRole.MIDDLE,
-)
+# The fixed 5-1 lineup order is CourtModel's (NFR-R5); the fixture reads it
+# rather than restating it, so the two cannot disagree.
+EXPECTED_LINEUP_ROLES = CourtModel().lineup_roles()
 
-SETTER_LINEUP_INDEX = 0
-OPPOSITE_LINEUP_INDEX = 3
-MIDDLE_LINEUP_INDICES = (2, 5)
+SETTER_LINEUP_INDEX = EXPECTED_LINEUP_ROLES.index(PlayerRole.SETTER)
+OPPOSITE_LINEUP_INDEX = EXPECTED_LINEUP_ROLES.index(PlayerRole.OPPOSITE)
+MIDDLE_LINEUP_INDICES = tuple(
+    index for index, role in enumerate(EXPECTED_LINEUP_ROLES) if role is PlayerRole.MIDDLE
+)
 
 # Frames. 61 frames at 30 fps is just over two seconds, which is the span from
 # serve contact to the set. Sampled every fifth frame: enough to see a
@@ -131,7 +124,8 @@ FRAME_INDICES = tuple(range(0, LAST_FRAME_INDEX + 1, FRAME_STRIDE))
 
 # The serve-receive formation is held until the serve, so stage C's window finds
 # a stationary arrangement at the start. The setter then moves, and holds the
-# setting position before the set.
+# setting position before the set. The formation's last frame is the serve
+# contact written into the file (schema 0.3.0), as FR-29 would find it.
 SERVE_WINDOW_LAST_FRAME = 10
 APPROACH_LAST_FRAME = 45
 
@@ -158,13 +152,6 @@ SERVE_RECEIVE_NET_DISTANCE = {
 # where the setter is going. See point 2 in the module docstring.
 DECOY_SLOT = 2
 
-# The setting zone. Right band, close to the net, expressed through CourtModel's
-# zone_width and net_y so it moves with the court rather than being a pair of
-# coordinates. This is the one piece of sport geometry the fixture derives
-# itself, and it moves onto CourtModel when SetterIdentifier is built (NFR-R5);
-# keeping it in one function is what makes that move a one-line change.
-SETTING_ZONE_NET_DISTANCE = 1.0
-
 # How far short of the zone centre the setter stops. A setter arrives at the
 # setting position, not at a point, and this is what makes the decoy the nearest
 # player to the centre at the end of the clip. Larger than the decoy's own 0.2 m
@@ -175,14 +162,10 @@ SETTER_ARRIVAL_OFFSET = 0.6
 def setting_zone_centre(court: CourtModel) -> Point:
     """Return the point the setter sets from, in court metres, NEAR side.
 
-    The right band for the near team is the band at high ``x``: the camera sits
-    behind the near half, so the near team's right is the camera's right.
+    CourtModel's since SetterIdentifier was built (NFR-R5): this used to derive
+    it here, and the fixture and the model must not both define it.
     """
-    band = court.zone_count - 1
-    return Point(
-        x=(band + 0.5) * court.zone_width,
-        y=court.net_y - SETTING_ZONE_NET_DISTANCE,
-    )
+    return court.setting_zone_centre(CourtSide.NEAR)
 
 
 def formation_position(court: CourtModel, slot: int) -> Point:
@@ -198,13 +181,8 @@ def formation_position(court: CourtModel, slot: int) -> Point:
 
 
 def slot_of_lineup_index(court: CourtModel, rotation: int, lineup_index: int) -> int:
-    """Return the slot one lineup member holds in a rotation.
-
-    Identical to ``rotation_5_1.slot_of_lineup_index`` with the conventional
-    setter index: the lineup rotates together, so every member sits a fixed
-    number of steps from the setter.
-    """
-    return court.rotate(rotation, SETTER_LINEUP_INDEX - lineup_index)
+    """Return the slot one lineup member holds in a rotation. CourtModel's rule."""
+    return court.slot_of_lineup_index(rotation, lineup_index)
 
 
 def lineup_index_of_slot(court: CourtModel, rotation: int, slot: int) -> int:
@@ -224,34 +202,19 @@ def middle_slots(court: CourtModel, rotation: int) -> tuple[int, int]:
 
 
 def libero_slot(court: CourtModel, rotation: int) -> int:
-    """Return the slot holding the libero.
-
-    The libero replaces the back-row middle. The two middles are three slots
-    apart and the front/back pairs are (1, 4), (2, 5) and (3, 6), so exactly one
-    middle is in the back row and this resolves without a choice.
-    """
-    back = [slot for slot in middle_slots(court, rotation) if slot in BACK_ROW_SLOTS]
-    if len(back) != 1:
-        raise AssertionError(
-            f"rotation {rotation} puts {len(back)} middles in the back row, "
-            f"expected exactly one: middles at {middle_slots(court, rotation)}"
-        )
-    return back[0]
+    """Return the slot holding the libero: the back-row middle. CourtModel's rule."""
+    return court.libero_slot(rotation)
 
 
 def candidate_rotations_for_libero_slot(court: CourtModel, slot: int) -> tuple[int, ...]:
-    """Return every rotation whose libero stands in ``slot``.
+    """Return every rotation whose libero stands in ``slot``. CourtModel's rule.
 
     Two, always, and three apart: the libero could be standing in for either
     middle, and nothing about its appearance says which. One of the two has a
     front-row setter and the other a back-row setter, so this is what the
     movement comparison is left to decide between.
     """
-    return tuple(
-        rotation
-        for rotation in range(1, SLOT_COUNT + 1)
-        if libero_slot(court, rotation) == slot
-    )
+    return court.candidate_rotations_for_libero_slot(slot)
 
 
 def rank_split_front_row(court: CourtModel) -> frozenset[int]:
@@ -434,6 +397,7 @@ def build_serve_receive_dataset(rotation: int, court: CourtModel | None = None) 
         observations=observations,
         players=players,
         teams=teams,
+        serve_contact=SERVE_WINDOW_LAST_FRAME,
     )
 
 
@@ -448,12 +412,7 @@ def expected_roles_by_slot(court: CourtModel, rotation: int) -> dict[int, Player
     fixture has exactly one definition of the expected roles and a test cannot
     accidentally compare the file against a second copy of the same arithmetic.
     """
-    roles = {
-        slot_of_lineup_index(court, rotation, index): EXPECTED_LINEUP_ROLES[index]
-        for index in range(SLOT_COUNT)
-    }
-    roles[libero_slot(court, rotation)] = PlayerRole.LIBERO
-    return roles
+    return court.roles_by_slot(rotation)
 
 
 def expected_track_id_of_slot(court: CourtModel, rotation: int, slot: int) -> int:

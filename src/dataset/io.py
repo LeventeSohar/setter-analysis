@@ -98,6 +98,7 @@ def describe(dataset: Dataset) -> dict[str, Any]:
             0 if dataset.calibration is None else len(dataset.calibration.court_lines)
         ),
         "rotation": dataset.rotation(),
+        "serveContact": dataset.serve_contact,
         "analysedSide": None if analysed is None else analysed.side.value,
         "framesWithBall": sum(
             1 for frame in dataset.frames if frame.ball_position is not None

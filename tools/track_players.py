@@ -7,7 +7,11 @@ is the tool that writes one: it calibrates from stills with FR-4 and FR-6/7,
 detects players on consecutive frames with FR-2, and writes what FR-5 needs.
 
 With ``--tracks`` it also runs FR-5 and writes a tracks file for FR-8, whose CLI
-cannot import FR-5 either. With ``--overlay`` it runs FR-5 and draws every
+cannot import FR-5 either. With ``--dataset`` it runs FR-5 and FR-8 and writes a
+schema 0.2.0 dataset file for FR-9: the calibration, every frame, every tracked
+observation, one player per track with FR-8's team (and role LIBERO for the
+libero's tracks), and the two teams with the near side analysed. The detected
+court lines are not copied in; the calibration's transform and confidence are. With ``--overlay`` it runs FR-5 and draws every
 track's id and trail onto a grid of frames. Like ``overlay_court.py`` this exists because a plausible number
 is not a check: a track that swaps players mid-clip reports the same counts as
 one that does not, and only the picture shows which.
@@ -19,7 +23,8 @@ Usage::
 
     python -m tools.track_players data/frames/rally_0001_all/f00*.png \\
         --calibration-frames data/frames/rally_0001_f*.png \\
-        --output detections.json --tracks tracks.json --overlay tracks.png
+        --output detections.json --tracks tracks.json --dataset dataset.json \\
+        --overlay tracks.png
 """
 
 from __future__ import annotations
@@ -44,8 +49,8 @@ TILES_ACROSS = 3
 TILE_SCALE = 0.5
 
 
-def calibrate(paths: Sequence[Path], config, court: CourtModel) -> Optional[list[list[float]]]:
-    """Return FR-6/7's image-to-court transform from stills, or None."""
+def calibrate(paths: Sequence[Path], config, court: CourtModel):
+    """Return FR-6/7's result from stills, or None when there is no boundary."""
     from src.calibration.calibration import CourtCalibration
     from src.court.detector import CourtDetector
     from src.court.images import load_frames
@@ -62,7 +67,7 @@ def calibrate(paths: Sequence[Path], config, court: CourtModel) -> Optional[list
         detection_confidence=detection.confidence,
     )
     print(f"FR-6/7: resolved {result.is_resolved}, confidence {result.confidence:.3f}")
-    return result.transform if result.is_resolved else None
+    return result if result.is_resolved else None
 
 
 def detect(paths: Sequence[Path], first_index: int, transform, config, batch: int) -> list[dict]:
@@ -119,6 +124,68 @@ def write_tracks(result, output: Path) -> None:
         for track in result.tracks
     ]
     output.write_text(json.dumps({"tracks": tracks}))
+
+
+def write_dataset_file(
+    paths: Sequence[Path], frames: list[dict], calibration, result, config, output: Path
+) -> None:
+    """Run FR-8 on FR-5's tracks and write a schema 0.2.0 dataset for FR-9."""
+    import cv2
+
+    from src.dataset.io import write_dataset
+    from src.dataset.schema import (
+        ClipMetadata,
+        CourtSide,
+        Dataset,
+        Frame,
+        Player,
+        PlayerObservation,
+        PlayerRole,
+        Size,
+        Team,
+    )
+    from src.teams.separator import TeamSeparator
+
+    teams = TeamSeparator(config).separate(result.tracks)
+    for note in teams.notes:
+        print(f"FR-8: {note}")
+    height, width = cv2.imread(str(paths[0])).shape[:2]
+    frame_rate = 1.0 / (frames[1]["timestamp"] - frames[0]["timestamp"])
+    dataset = Dataset(
+        clip=ClipMetadata(
+            id=paths[0].parent.name,
+            source_file=str(paths[0].parent),
+            duration=len(frames) / frame_rate,
+            frame_rate=frame_rate,
+            resolution=Size(width=width, height=height),
+        ),
+        calibration=calibration.as_calibration(),
+        frames=[Frame(index=f["index"], timestamp=f["timestamp"], ball_position=None) for f in frames],
+        observations=[
+            PlayerObservation(
+                frame_index=observation.frame_index,
+                track_id=track.track_id,
+                bounding_box=observation.box,
+                court_position=observation.court_position,
+            )
+            for track in result.tracks
+            for observation in track.observations
+        ],
+        players=[
+            Player(
+                track_id=verdict.track_id,
+                team=verdict.team,
+                role=PlayerRole.LIBERO if verdict.is_libero else None,
+            )
+            for verdict in teams.tracks
+        ],
+        teams=(
+            [Team(side=CourtSide.NEAR, is_analysed=True), Team(side=CourtSide.FAR, is_analysed=False)]
+            if teams.is_resolved
+            else []
+        ),
+    )
+    write_dataset(dataset, output)
 
 
 def draw(paths: Sequence[Path], first_index: int, result, every: int, output: Path) -> None:
@@ -182,15 +249,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--output", type=Path, default=Path("detections.json"))
     parser.add_argument("--batch", type=int, default=50)
     parser.add_argument("--tracks", type=Path, default=None, help="write FR-5's tracks for FR-8")
+    parser.add_argument("--dataset", type=Path, default=None, help="run FR-8 and write a dataset for FR-9")
     parser.add_argument("--overlay", type=Path, default=None)
     parser.add_argument("--every", type=int, default=15, help="frames between overlay tiles")
     arguments = parser.parse_args(argv)
 
     config = load_config(arguments.config)
     court = CourtModel()
-    transform = calibrate(arguments.calibration_frames, config, court)
-    if transform is None:
+    calibration = calibrate(arguments.calibration_frames, config, court)
+    if calibration is None:
         return 1
+    transform = calibration.transform
 
     detections = detect(
         arguments.frames, arguments.first_index, transform, config, arguments.batch
@@ -203,7 +272,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     arguments.output.write_text(json.dumps({"frames": frames, "detections": detections}))
     print(f"FR-2: {len(detections)} detections over {len(frames)} frames; wrote {arguments.output}")
 
-    if arguments.tracks is not None or arguments.overlay is not None:
+    if arguments.tracks is not None or arguments.dataset is not None or arguments.overlay is not None:
         from src.track.cli import read_detections
         from src.track.tracker import PlayerTracker
 
@@ -215,6 +284,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if arguments.tracks is not None:
             write_tracks(result, arguments.tracks)
             print(f"FR-5: {len(result.tracks)} tracks; wrote {arguments.tracks}")
+        if arguments.dataset is not None:
+            write_dataset_file(
+                arguments.frames, frames, calibration, result, config, arguments.dataset
+            )
+            print(f"wrote {arguments.dataset}")
         if arguments.overlay is not None:
             draw(arguments.frames, arguments.first_index, result, arguments.every, arguments.overlay)
             print(f"wrote {arguments.overlay}")

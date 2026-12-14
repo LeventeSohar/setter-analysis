@@ -88,16 +88,15 @@ KNOWN_NO_ALL: frozenset[str] = frozenset()
 # Components with no README, or a zero-byte one (NFR-R7). Every one of these is
 # outstanding work. src/court is deliberately absent from this list: when FR-4 is
 # pushed, this check should demand its README rather than excuse it.
-KNOWN_MISSING_README = frozenset({"clip", "config", "courtmodel", "dataset", "rotation"})
+KNOWN_MISSING_README = frozenset({"clip", "config", "courtmodel", "dataset"})
 
 # Components that reach the config loader from somewhere other than a cli.py.
-# src/rotation keeps its parser inline in __main__.py, which is why its CLI
-# cannot be tested without a subprocess. CONTEXT.md section 12 records it.
-KNOWN_LOADER_OUTSIDE_CLI = frozenset({"src/rotation/__main__.py"})
+# src/rotation was the last, until its parser moved to cli.py on 2026-12-11.
+KNOWN_LOADER_OUTSIDE_CLI: frozenset[str] = frozenset()
 
 # Components with no importable `main` outside __main__.py, so their CLI can only
 # be tested through a subprocess (NFR-R1).
-KNOWN_NO_IMPORTABLE_MAIN = frozenset({"rotation"})
+KNOWN_NO_IMPORTABLE_MAIN: frozenset[str] = frozenset()
 
 # Modules that reach a heavy dependency outside their component's seam. Lazy or
 # not, this is NFR-R2 debt: knowledge of the library has spread beyond one

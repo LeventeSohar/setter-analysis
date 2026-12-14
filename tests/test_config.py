@@ -41,6 +41,13 @@ EXPECTED_SET_VALUES = {
     "rotation.min_track_observations": 1,
     "rotation.min_row_margin": 1.0,
     "rotation.min_slot_margin": 0.75,
+    "rotation.max_stationary_speed_metres_per_second": 0.5,
+    "detector.far_margin_metres": 8.0,
+    "serve.min_jump_box_heights": 0.15,
+    "serve.standing_window_seconds": 1.0,
+    "setter.convergence_window_seconds": 1.5,
+    "setter.setting_zone_radius": 1.5,
+    "setter.ambiguity_margin": 0.5,
     "calibration.min_confidence": 0.5,
     "calibration.max_check_error_metres": 0.5,
     "detector.confidence": 0.2,
@@ -61,7 +68,6 @@ EXPECTED_UNSET_KEYS = (
     "sampling.serve_window",
     "sampling.set_window",
     "sampling.stride",
-    "setter.ambiguity_margin",
 )
 
 

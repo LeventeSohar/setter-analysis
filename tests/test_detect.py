@@ -14,6 +14,7 @@ case is kept, for the horizon.
 
 from __future__ import annotations
 
+import re
 from typing import Any, Sequence
 
 import pytest
@@ -23,6 +24,7 @@ from src.dataset.schema import Point, Rect
 from src.detect.detector import (
     CONFIG_KEY_CONFIDENCE,
     CONFIG_KEY_COURT_MARGIN,
+    CONFIG_KEY_FAR_MARGIN,
     CONFIG_KEY_MIN_BOX_HEIGHT,
     DetectError,
     Detection,
@@ -38,11 +40,20 @@ TRANSFORM = [
     [0.0, 0.0, 1.0],
 ]
 
+COURT_MARGIN = 2.0
+# Deliberately different from COURT_MARGIN, so a test can tell which one
+# decided. Wider, as the shipped one is: a jump-serving server's airborne feet
+# project several metres behind the far baseline.
+FAR_MARGIN = 5.0
+
 SETTINGS = {
     CONFIG_KEY_CONFIDENCE: 0.2,
     CONFIG_KEY_MIN_BOX_HEIGHT: 150.0,
-    CONFIG_KEY_COURT_MARGIN: 2.0,
+    CONFIG_KEY_COURT_MARGIN: COURT_MARGIN,
+    CONFIG_KEY_FAR_MARGIN: FAR_MARGIN,
 }
+
+COURT = CourtModel()
 
 
 class StubConfig:
@@ -112,7 +123,7 @@ def test_a_confidence_outside_zero_to_one_is_refused(value: float) -> None:
 
 
 @pytest.mark.parametrize(
-    "key", (CONFIG_KEY_MIN_BOX_HEIGHT, CONFIG_KEY_COURT_MARGIN)
+    "key", (CONFIG_KEY_MIN_BOX_HEIGHT, CONFIG_KEY_COURT_MARGIN, CONFIG_KEY_FAR_MARGIN)
 )
 def test_a_negative_measurement_is_refused(key: str) -> None:
     with pytest.raises(DetectError) as error:
@@ -190,7 +201,16 @@ def test_a_box_exactly_at_the_height_limit_is_kept(stage: PlayerDetector) -> Non
 #The margin around the court
 
 
-@pytest.mark.parametrize("along", (-1.9, 0.0, 9.0, 18.0, 19.9))
+@pytest.mark.parametrize(
+    "along",
+    (
+        -COURT_MARGIN + 0.1,
+        0.0,
+        COURT.net_y,
+        COURT.length,
+        COURT.length + FAR_MARGIN - 0.1,
+    ),
+)
 def test_a_player_inside_the_court_and_margin_is_kept(
     along: float, stage: PlayerDetector
 ) -> None:
@@ -198,14 +218,14 @@ def test_a_player_inside_the_court_and_margin_is_kept(
     assert len(run(stage, [court_person(4.5, along)]).detections) == 1
 
 
-@pytest.mark.parametrize("along", (-2.1, 20.1))
+@pytest.mark.parametrize("along", (-COURT_MARGIN - 0.1, COURT.length + FAR_MARGIN + 0.1))
 def test_a_player_outside_the_margin_is_dropped(
     along: float, stage: PlayerDetector
 ) -> None:
     assert run(stage, [court_person(4.5, along)]).detections == ()
 
 
-@pytest.mark.parametrize("across", (-2.1, 11.1))
+@pytest.mark.parametrize("across", (-COURT_MARGIN - 0.1, COURT.width + COURT_MARGIN + 0.1))
 def test_the_margin_applies_across_the_court_too(
     across: float, stage: PlayerDetector
 ) -> None:
@@ -227,6 +247,74 @@ def test_the_margin_is_in_metres_so_it_means_the_same_at_both_ends(
     near = run(stage, [court_person(4.5, -1.5)])
     far = run(stage, [court_person(4.5, 19.5)])
     assert len(near.detections) == 1 and len(far.detections) == 1
+
+
+#The far margin: a jump-serving server's feet project behind the far baseline
+
+
+def test_an_unset_far_margin_fails_at_construction() -> None:
+    partial = {k: v for k, v in SETTINGS.items() if k != CONFIG_KEY_FAR_MARGIN}
+    with pytest.raises(DetectError, match=re.escape(CONFIG_KEY_FAR_MARGIN) + " is not available"):
+        PlayerDetector(StubConfig(partial))
+
+
+@pytest.mark.parametrize("value", ("8.0", None, True))
+def test_a_far_margin_that_is_not_a_number_is_refused(value: object) -> None:
+    with pytest.raises(DetectError, match=re.escape(CONFIG_KEY_FAR_MARGIN) + " must be a number"):
+        PlayerDetector(StubConfig({**SETTINGS, CONFIG_KEY_FAR_MARGIN: value}))
+
+
+def test_a_server_beyond_the_court_margin_behind_the_far_baseline_is_kept(
+    stage: PlayerDetector,
+) -> None:
+    """Mid-jump, his feet project further back than any player in the free zone."""
+    along = COURT.length + (COURT_MARGIN + FAR_MARGIN) / 2
+    assert len(run(stage, [court_person(COURT.width / 2, along)]).detections) == 1
+
+
+def test_the_far_margin_does_not_widen_the_near_end(stage: PlayerDetector) -> None:
+    """Only the far team serves; the near end keeps the court margin."""
+    along = -(COURT_MARGIN + FAR_MARGIN) / 2
+    result = run(stage, [court_person(COURT.width / 2, along)])
+    assert result.detections == ()
+    assert result.rejected_off_court == 1
+
+
+def test_the_far_margin_does_not_widen_the_sidelines(stage: PlayerDetector) -> None:
+    """Behind the far baseline but wide of the court is still the stands."""
+    across = COURT.width + (COURT_MARGIN + FAR_MARGIN) / 2
+    along = COURT.length + COURT_MARGIN / 2
+    assert run(stage, [court_person(across, along)]).detections == ()
+
+
+def test_the_far_margin_replaces_the_court_margin_rather_than_adding_to_it() -> None:
+    """'Behind the far baseline the margin is detector.far_margin_metres instead.'
+
+    A far margin of zero keeps someone on the far baseline and drops someone
+    just behind it, though the court margin alone would have kept him.
+    """
+    stage = PlayerDetector(StubConfig({**SETTINGS, CONFIG_KEY_FAR_MARGIN: 0.0}))
+    just_behind = COURT.length + COURT_MARGIN / 2
+    assert len(run(stage, [court_person(COURT.width / 2, COURT.length)]).detections) == 1
+    assert run(stage, [court_person(COURT.width / 2, just_behind)]).detections == ()
+    assert len(run(stage, [court_person(COURT.width / 2, -COURT_MARGIN / 2)]).detections) == 1
+
+
+def test_a_wider_far_margin_keeps_a_server_a_narrower_one_drops() -> None:
+    along = COURT.length + FAR_MARGIN
+    wide = PlayerDetector(StubConfig({**SETTINGS, CONFIG_KEY_FAR_MARGIN: FAR_MARGIN + 1.0}))
+    narrow = PlayerDetector(StubConfig({**SETTINGS, CONFIG_KEY_FAR_MARGIN: FAR_MARGIN - 1.0}))
+    assert len(run(wide, [court_person(COURT.width / 2, along)]).detections) == 1
+    assert run(narrow, [court_person(COURT.width / 2, along)]).detections == ()
+
+
+def test_the_far_margin_follows_the_court_it_is_given() -> None:
+    """The far baseline is the court model's length, not a number of metres."""
+    shorter = CourtModel(half_length=COURT.half_length - 2.0)
+    stage = PlayerDetector(StubConfig(SETTINGS), court=shorter)
+    along = shorter.length + FAR_MARGIN + 0.1
+    assert along < COURT.length + FAR_MARGIN
+    assert run(stage, [court_person(COURT.width / 2, along)]).detections == ()
 
 
 #A point the transform cannot place

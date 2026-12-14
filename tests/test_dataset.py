@@ -7,6 +7,7 @@ These run with no video, no model weights and no other pipeline stage
 from __future__ import annotations
  
 import json
+import re
 from pathlib import Path
  
 import pytest
@@ -20,6 +21,7 @@ from src.dataset.io import (
 )
 from src.dataset.schema import (
     SCHEMA_VERSION,
+    SUPPORTED_SCHEMA_VERSIONS,
     CameraModel,
     CourtLineSegment,
     Calibration,
@@ -35,6 +37,8 @@ from src.dataset.schema import (
     Size,
     Team,
 )
+
+FIXTURE_DATA = Path(__file__).resolve().parent / "fixtures" / "data"
  
  
 def build_dataset() -> Dataset:
@@ -248,3 +252,179 @@ def test_unsupported_version_error_keeps_the_found_version():
 
 def test_the_two_dataset_errors_do_not_share_a_message():
     assert str(MalformedDatasetError("x")) != str(UnsupportedSchemaVersionError("x"))
+
+
+# -- schema 0.3.0 -------------------------------------------------------------
+# Two optional additions: Dataset.serve_contact (JSON serveContact) and a
+# PlayerObservation.track_id that may be None. The bump is the first
+# backward-compatible one, so 0.2.0 must still read.
+
+PREVIOUS_VERSION = "0.2.0"
+"""The version 0.3.0 claims to read unchanged. Named, not derived: the claim is
+about this specific version, and deriving it from the supported set would make
+the test agree with whatever the set says."""
+
+DROPPED_VERSION = "0.1.0"
+"""Dropped at the 0.2.0 bump because ``courtLines`` changed shape."""
+
+
+def as_previous_version(dataset: Dataset) -> dict:
+    """The dataset as a 0.2.0 writer would have put it on disk: no serveContact."""
+    payload = dataset.to_dict()
+    payload["schemaVersion"] = PREVIOUS_VERSION
+    del payload["serveContact"]
+    return payload
+
+
+def write_payload(path: Path, payload: dict) -> Path:
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
+def untracked(frame: int) -> PlayerObservation:
+    return PlayerObservation(
+        frame_index=frame,
+        track_id=None,
+        bounding_box=Rect(x=500.0, y=300.0, width=40.0, height=90.0),
+        court_position=Point(2.0, 14.0),
+    )
+
+
+def test_the_current_version_is_one_the_reader_supports() -> None:
+    assert SCHEMA_VERSION in SUPPORTED_SCHEMA_VERSIONS
+
+
+def test_the_previous_version_is_still_supported() -> None:
+    assert PREVIOUS_VERSION in SUPPORTED_SCHEMA_VERSIONS
+    assert PREVIOUS_VERSION != SCHEMA_VERSION
+
+
+def test_the_dropped_version_is_still_refused_by_name(tmp_path: Path) -> None:
+    payload = build_dataset().to_dict()
+    payload["schemaVersion"] = DROPPED_VERSION
+    path = write_payload(tmp_path / "old.json", payload)
+    with pytest.raises(UnsupportedSchemaVersionError, match=re.escape(DROPPED_VERSION)):
+        read_dataset(path)
+
+
+def test_the_version_error_lists_both_supported_versions() -> None:
+    message = str(UnsupportedSchemaVersionError("9.9.9"))
+    assert PREVIOUS_VERSION in message
+    assert SCHEMA_VERSION in message
+
+
+def test_a_previous_version_file_reads_with_no_serve_contact_and_every_track_set(
+    tmp_path: Path,
+) -> None:
+    path = write_payload(tmp_path / "old.json", as_previous_version(build_dataset()))
+    restored = read_dataset(path)
+    assert restored.serve_contact is None
+    assert all(o.track_id is not None for o in restored.observations)
+    assert restored.observations == build_dataset().observations
+
+
+@pytest.mark.parametrize("slot", range(1, 7))
+def test_a_committed_previous_version_fixture_file_still_reads(
+    tmp_path: Path, slot: int
+) -> None:
+    """The fixture files as they were committed, rewritten to 0.2.0 on disk.
+
+    The working-copy fixtures were regenerated at 0.3.0, so the 0.2.0 shape is
+    reproduced from them by removing the one key 0.2.0 did not have.
+    """
+    source = FIXTURE_DATA / f"serve_receive_5_1_setter_slot_{slot}.json"
+    payload = json.loads(source.read_text(encoding="utf-8"))
+    payload["schemaVersion"] = PREVIOUS_VERSION
+    payload.pop("serveContact", None)
+    restored = read_dataset(write_payload(tmp_path / "old.json", payload))
+    assert restored.serve_contact is None
+    assert restored.observations
+    assert all(o.track_id is not None for o in restored.observations)
+
+
+def test_a_previous_version_file_written_back_is_a_current_version_file(
+    tmp_path: Path,
+) -> None:
+    path = write_payload(tmp_path / "old.json", as_previous_version(build_dataset()))
+    rewritten = write_dataset(read_dataset(path), tmp_path / "new.json")
+    raw = json.loads(rewritten.read_text(encoding="utf-8"))
+    assert raw["schemaVersion"] == SCHEMA_VERSION
+
+
+def test_the_serve_contact_survives_the_round_trip(tmp_path: Path) -> None:
+    dataset = build_dataset()
+    dataset.serve_contact = 1
+    restored = read_dataset(write_dataset(dataset, tmp_path / "clip.json"))
+    assert restored.serve_contact == 1
+    assert restored == dataset
+
+
+def test_the_serve_contact_is_written_as_serve_contact_in_camel_case(tmp_path: Path) -> None:
+    dataset = build_dataset()
+    dataset.serve_contact = 1
+    raw = json.loads(write_dataset(dataset, tmp_path / "clip.json").read_text(encoding="utf-8"))
+    assert raw["serveContact"] == 1
+    assert "serve_contact" not in raw
+
+
+def test_an_unset_serve_contact_is_written_as_null_not_left_out(tmp_path: Path) -> None:
+    """``None`` means FR-29 has not run or could not decide; the key still says so."""
+    raw = json.loads(write_dataset(build_dataset(), tmp_path / "clip.json").read_text(encoding="utf-8"))
+    assert "serveContact" in raw
+    assert raw["serveContact"] is None
+    assert read_dataset(tmp_path / "clip.json").serve_contact is None
+
+
+def test_a_new_dataset_has_no_serve_contact_until_the_stage_runs() -> None:
+    assert build_dataset().serve_contact is None
+
+
+def test_an_untracked_observation_survives_the_round_trip(tmp_path: Path) -> None:
+    dataset = build_dataset()
+    dataset.observations.append(untracked(0))
+    path = write_dataset(dataset, tmp_path / "clip.json")
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert raw["observations"][-1]["trackId"] is None
+    restored = read_dataset(path)
+    assert restored.observations[-1].track_id is None
+    assert restored == dataset
+
+
+def test_reading_keeps_the_version_the_file_declared(tmp_path: Path) -> None:
+    path = write_payload(tmp_path / "old.json", as_previous_version(build_dataset()))
+    assert read_dataset(path).schema_version == PREVIOUS_VERSION
+
+
+def test_a_dataset_from_any_version_is_written_as_the_current_one(tmp_path: Path) -> None:
+    """The shape written is always the current one, so the label must be too."""
+    dataset = build_dataset()
+    dataset.schema_version = PREVIOUS_VERSION
+    raw = json.loads(write_dataset(dataset, tmp_path / "clip.json").read_text(encoding="utf-8"))
+    assert raw["schemaVersion"] == SCHEMA_VERSION
+    assert "serveContact" in raw
+
+
+@pytest.mark.parametrize("version", (PREVIOUS_VERSION, SCHEMA_VERSION))
+def test_an_observation_with_no_track_id_key_is_malformed(tmp_path: Path, version: str) -> None:
+    """Missing is not the same as untracked: only an explicit null means FR-5 has not run."""
+    payload = build_dataset().to_dict()
+    payload["schemaVersion"] = version
+    del payload["observations"][0]["trackId"]
+    path = write_payload(tmp_path / "clip.json", payload)
+    with pytest.raises(MalformedDatasetError, match="trackId"):
+        read_dataset(path)
+
+
+def test_a_null_track_id_reads_as_untracked(tmp_path: Path) -> None:
+    payload = build_dataset().to_dict()
+    payload["observations"][0]["trackId"] = None
+    restored = read_dataset(write_payload(tmp_path / "clip.json", payload))
+    assert restored.observations[0].track_id is None
+    assert restored.observations[1].track_id is not None
+
+
+def test_describe_reports_the_serve_contact() -> None:
+    dataset = build_dataset()
+    assert describe(dataset)["serveContact"] is None
+    dataset.serve_contact = 1
+    assert describe(dataset)["serveContact"] == 1

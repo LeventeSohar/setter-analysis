@@ -62,6 +62,11 @@ detector:
   # digging a wide ball ends up in the free zone. In metres so it means the
   # same at both ends of the court, which a pixel margin would not.
   court_margin_metres: 2.0
+  # Metres behind the FAR baseline a person may stand and still be kept; only
+  # the far team serves. Starting value, one clip: on rally_0001 the server
+  # stands up to 4.7 m back and his feet project 6.8 m back mid-jump, while the
+  # first row of spectators projects about 11 m back.
+  far_margin_metres: 8.0
   # Pixels added around a box before a crop is passed to pose estimation.
   # Unset: nothing crops yet.
   crop_margin: null
@@ -129,18 +134,47 @@ teams:
   max_colour_distance: 25.0
 
 rotation:
-  # Frames from the clip start used to take each track's reference position.
+  # Length of the serve-receive window, in frames: the earliest window in which
+  # exactly six analysed tracks are present and still gives each its position.
   reference_window_frames: 30
-  # Tracks with fewer observations than this are ignored by the classifier.
+  # A track is present in a window with at least this many observations in it.
   min_track_observations: 1
-  # Metres of gap between the front and back row rank groups for full
-  # confidence in the row split.
+  # Metres a back-row player must stand behind the front-row player in front of
+  # him for full confidence; the overlap rule's depth margin.
   min_row_margin: 1.0
-  # Metres of gap between adjacent players within a row for full confidence
-  # in the in-row ordering.
+  # Metres between adjacent players within a row for full confidence; the
+  # overlap rule's lateral margin.
   min_slot_margin: 0.75
+  # Faster than this, a track is not holding its formation. Starting value, one
+  # clip: on rally_0001 the six near tracks move at most 0.38 m/s over 30-frame
+  # windows from frame 0 to 60, and 0.63 m/s once the pass begins at frame 70.
+  max_stationary_speed_metres_per_second: 0.5
 
 setter:
-  # Gap between the best and second-best setter candidate below which the
-  # role is reported UNKNOWN rather than guessed.
-  ambiguity_margin: null
+  # Seconds after serve contact (FR-29's serveContact) over which each setter
+  # candidate's position is taken for its fall towards the setting zone; from
+  # the formation's first frame when there is no contact. Starting value: on
+  # rally_0001 the set comes 1.57 s after contact, and on the serve-receive
+  # fixture 1.5 keeps the thinnest fall gap at 0.64 m, above the margin; at
+  # 1.0 it is 0.45.
+  convergence_window_seconds: 1.5
+  # Metres from the setting zone centre within which a candidate counts as
+  # already at the setting position. Starting value, one clip: on rally_0001 the
+  # setter starts 0.67 m away and the other candidate 8.69 m.
+  setting_zone_radius: 1.5
+  # Metres by which one candidate's fall must beat the other's to name it the
+  # setter. Must stay under the serve-receive fixture's thinnest fall gap,
+  # 0.64 m with this window anchored at contact; on rally_0001 slot 5's tracks
+  # end before the serve, so the setting position decides there. Starting value.
+  # Also how far a back-row track must close on the net after serve contact to
+  # veto the setting position; on rally_0001 the largest such close is 0.22 m.
+  ambiguity_margin: 0.5
+
+serve:
+  # A server is off the floor when his box's foot edge sits more than this many
+  # box heights above where he last stood. Starting value, one clip: measured
+  # on rally_0001 after tracking, see CONTEXT.md section 5.
+  min_jump_box_heights: 0.15
+  # Seconds back over which "where he last stood" is the lowest foot edge.
+  # Starting value, one clip.
+  standing_window_seconds: 1.0

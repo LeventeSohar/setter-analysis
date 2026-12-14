@@ -1,16 +1,19 @@
+from collections import Counter
+
 import pytest
 
 from src.courtmodel.model import (
     BACK_ROW_SLOTS,
     CORNER_LINES,
     FRONT_ROW_SLOTS,
+    LINEUP_ROLES,
     SLOT_COUNT,
     AttackZone,
     CourtLine,
     CourtModel,
 )
 
-from src.dataset.schema import CourtSide, Point
+from src.dataset.schema import CourtSide, PlayerRole, Point
 
 NEAR = CourtSide.NEAR
 FAR = CourtSide.FAR
@@ -331,3 +334,282 @@ def test_every_line_endpoint_is_in_bounds():
     for line in court.court_lines():
         for point in court.line_endpoints(line):
             assert court.is_in_bounds(point)
+
+# -- the 5-1 lineup (FR-10 stage F) -------------------------------------------
+
+ROTATIONS = range(1, SLOT_COUNT + 1)
+HALF_ROUND = SLOT_COUNT // 2
+
+# A 5-1 lineup sheet as a coach writes it, setter in position I and the rest in
+# serving order: setter, outside, middle, opposite, outside, middle. With the
+# libero in for the back-row middle, rotation 1 therefore stands like this.
+# Stated from outside the code: reversing the lineup-to-slot direction swaps
+# every outside with a middle and leaves the setter where it is, which no
+# structural property below can see (CONTEXT.md section 11).
+ROTATION_1_ROLES = {
+    1: PlayerRole.SETTER,
+    2: PlayerRole.OUTSIDE,
+    3: PlayerRole.MIDDLE,
+    4: PlayerRole.OPPOSITE,
+    5: PlayerRole.OUTSIDE,
+    6: PlayerRole.LIBERO,
+}
+
+
+def lineup_indices(role):
+    return [index for index, held in enumerate(LINEUP_ROLES) if held is role]
+
+
+def test_the_lineup_is_one_setter_one_opposite_two_outsides_and_two_middles():
+    assert len(LINEUP_ROLES) == SLOT_COUNT
+    assert Counter(LINEUP_ROLES) == Counter({
+        PlayerRole.SETTER: 1, PlayerRole.OPPOSITE: 1,
+        PlayerRole.OUTSIDE: 2, PlayerRole.MIDDLE: 2,
+    })
+
+
+def test_the_lineup_is_written_setter_first(court):
+    assert court.lineup_roles() == LINEUP_ROLES
+    assert court.lineup_roles()[0] is PlayerRole.SETTER
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [(PlayerRole.SETTER, PlayerRole.OPPOSITE),
+     (PlayerRole.OUTSIDE, PlayerRole.OUTSIDE),
+     (PlayerRole.MIDDLE, PlayerRole.MIDDLE)],
+    ids=["setter-opposite", "outsides", "middles"],
+)
+def test_paired_roles_sit_half_a_rotation_apart_in_the_lineup(first, second):
+    a = lineup_indices(first)[0]
+    b = lineup_indices(second)[-1]
+    assert abs(a - b) == HALF_ROUND
+
+
+@pytest.mark.parametrize("rotation", ROTATIONS)
+def test_the_setter_s_lineup_member_holds_the_rotation_s_slot(court, rotation):
+    setter_index = lineup_indices(PlayerRole.SETTER)[0]
+    assert court.slot_of_lineup_index(rotation, setter_index) == court.setter_slot(rotation)
+
+
+@pytest.mark.parametrize("rotation", ROTATIONS)
+def test_a_rotation_puts_each_lineup_member_in_a_different_slot(court, rotation):
+    slots = {court.slot_of_lineup_index(rotation, i) for i in range(len(LINEUP_ROLES))}
+    assert slots == set(ROTATIONS)
+
+
+@pytest.mark.parametrize("rotation", ROTATIONS)
+@pytest.mark.parametrize("index", range(SLOT_COUNT))
+def test_the_lineup_rotates_together(court, rotation, index):
+    """One rotation on, every member has moved one slot on with the setter."""
+    after = court.rotate(court.setter_slot(rotation))
+    assert court.slot_of_lineup_index(after, index) == court.rotate(
+        court.slot_of_lineup_index(rotation, index)
+    )
+
+
+def test_the_lineup_maps_onto_rotation_1_as_a_lineup_sheet_is_written(court):
+    assert court.roles_by_slot(1) == ROTATION_1_ROLES
+
+
+@pytest.mark.parametrize("index", [-1, SLOT_COUNT])
+def test_a_lineup_index_off_the_sheet_is_refused(court, index):
+    with pytest.raises(ValueError, match=rf"lineup index must be 0-{SLOT_COUNT - 1}, got {index}"):
+        court.slot_of_lineup_index(1, index)
+
+
+@pytest.mark.parametrize("method", ["libero_slot", "roles_by_slot"])
+@pytest.mark.parametrize("rotation", [0, SLOT_COUNT + 1, 1.5, None])
+def test_a_rotation_that_is_not_a_slot_is_refused(court, method, rotation):
+    with pytest.raises(ValueError, match=rf"rotation slot must be an integer 1-{SLOT_COUNT}"):
+        getattr(court, method)(rotation)
+
+
+def test_slot_of_lineup_index_refuses_a_rotation_that_is_not_a_slot(court):
+    with pytest.raises(ValueError, match=rf"rotation slot must be an integer 1-{SLOT_COUNT}"):
+        court.slot_of_lineup_index(SLOT_COUNT + 1, 0)
+
+
+@pytest.mark.parametrize("rotation", ROTATIONS)
+def test_the_libero_holds_the_back_row_middle_s_slot(court, rotation):
+    middles = {court.slot_of_lineup_index(rotation, i) for i in lineup_indices(PlayerRole.MIDDLE)}
+    libero = court.libero_slot(rotation)
+    assert libero in middles
+    assert libero in BACK_ROW_SLOTS
+    assert (middles - {libero}) <= FRONT_ROW_SLOTS
+
+
+@pytest.mark.parametrize("slot", sorted(BACK_ROW_SLOTS))
+def test_a_back_row_libero_slot_leaves_two_rotations_half_a_round_apart(court, slot):
+    candidates = court.candidate_rotations_for_libero_slot(slot)
+    assert len(candidates) == 2
+    first, second = candidates
+    assert court.rotate(first, HALF_ROUND) == second
+    rows = {court.is_front_row_setter(rotation) for rotation in candidates}
+    assert rows == {True, False}
+
+
+@pytest.mark.parametrize("slot", sorted(BACK_ROW_SLOTS))
+def test_the_candidate_rotations_are_exactly_those_whose_libero_stands_there(court, slot):
+    expected = tuple(r for r in ROTATIONS if court.libero_slot(r) == slot)
+    assert court.candidate_rotations_for_libero_slot(slot) == expected
+
+
+def test_a_libero_in_slot_6_means_the_setter_is_in_slot_1_or_slot_4(court):
+    """CONTEXT.md section 6, checked by hand against CourtModel.rotate."""
+    assert court.candidate_rotations_for_libero_slot(6) == (1, 4)
+
+
+@pytest.mark.parametrize("slot", sorted(FRONT_ROW_SLOTS))
+def test_a_front_row_libero_slot_leaves_no_rotation(court, slot):
+    assert court.candidate_rotations_for_libero_slot(slot) == ()
+
+
+def test_every_rotation_is_a_candidate_for_exactly_one_libero_slot(court):
+    every = [r for slot in BACK_ROW_SLOTS for r in court.candidate_rotations_for_libero_slot(slot)]
+    assert sorted(every) == list(ROTATIONS)
+
+
+@pytest.mark.parametrize("slot", [0, SLOT_COUNT + 1, "1"])
+def test_candidate_rotations_refuse_a_slot_that_is_not_one(court, slot):
+    with pytest.raises(ValueError, match=rf"rotation slot must be an integer 1-{SLOT_COUNT}"):
+        court.candidate_rotations_for_libero_slot(slot)
+
+
+@pytest.mark.parametrize("rotation", ROTATIONS)
+def test_roles_by_slot_fills_every_slot_once_with_the_libero_for_a_middle(court, rotation):
+    roles = court.roles_by_slot(rotation)
+    assert set(roles) == set(ROTATIONS)
+    assert Counter(roles.values()) == Counter({
+        PlayerRole.SETTER: 1, PlayerRole.OPPOSITE: 1, PlayerRole.OUTSIDE: 2,
+        PlayerRole.MIDDLE: 1, PlayerRole.LIBERO: 1,
+    })
+
+
+@pytest.mark.parametrize("rotation", ROTATIONS)
+def test_roles_by_slot_puts_the_setter_in_the_rotation_s_slot_and_the_opposite_across(
+    court, rotation
+):
+    roles = court.roles_by_slot(rotation)
+    setter = court.setter_slot(rotation)
+    assert roles[setter] is PlayerRole.SETTER
+    assert roles[court.rotate(setter, HALF_ROUND)] is PlayerRole.OPPOSITE
+    assert roles[court.libero_slot(rotation)] is PlayerRole.LIBERO
+
+
+@pytest.mark.parametrize("rotation", ROTATIONS)
+def test_roles_by_slot_is_the_lineup_sheet_rotated(court, rotation):
+    """Each rotation is rotation 1's sheet moved round with the setter.
+
+    The libero does not travel with the sheet: it stands in for whichever middle
+    is in the back row, so the comparison reads it as the middle it replaced.
+    """
+    def sheet(roles):
+        return {s: PlayerRole.MIDDLE if r is PlayerRole.LIBERO else r for s, r in roles.items()}
+
+    steps = court.setter_slot(rotation) - 1  # rotate() steps clockwise, slot 2 to 1
+    roles = sheet(court.roles_by_slot(rotation))
+    assert {court.rotate(slot, steps): role for slot, role in roles.items()} == sheet(
+        ROTATION_1_ROLES
+    )
+
+
+# -- the setting zone (FR-10 stage E) -----------------------------------------
+
+
+@pytest.mark.parametrize("side", [NEAR, FAR])
+def test_the_setting_zone_is_on_its_own_side_its_distance_from_the_net(court, side):
+    centre = court.setting_zone_centre(side)
+    assert court.side_of(centre) is side
+    assert court.distance_to_net(centre) == pytest.approx(court.setting_zone_net_distance)
+    assert court.is_in_bounds(centre)
+    assert court.is_front_row(centre)
+
+
+@pytest.mark.parametrize("side", [NEAR, FAR])
+def test_the_setting_zone_is_in_the_team_s_right_band(court, side):
+    centre = court.setting_zone_centre(side)
+    assert court.zone_of(centre, side) is AttackZone.RIGHT
+    assert court.slot_at(centre, side) == 2
+
+
+@pytest.mark.parametrize("side", [NEAR, FAR])
+def test_the_setting_zone_is_centred_across_its_band(court, side):
+    centre = court.setting_zone_centre(side)
+    band_start = int(centre.x / court.zone_width) * court.zone_width
+    assert centre.x - band_start == pytest.approx(court.zone_width / 2)
+
+
+def test_the_far_setting_zone_is_the_near_one_turned_through_the_court_centre(court):
+    near = court.setting_zone_centre(NEAR)
+    far = court.setting_zone_centre(FAR)
+    assert far.x == pytest.approx(court.width - near.x)
+    assert far.y == pytest.approx(court.length - near.y)
+
+
+def test_the_near_setting_zone_is_at_the_camera_s_right(court):
+    """Low x is the near team's left (CONTEXT.md section 6), so its right is high x."""
+    assert court.setting_zone_centre(NEAR).x > court.width / 2
+
+
+@pytest.mark.parametrize("side", [NEAR, FAR])
+def test_the_setting_zone_follows_the_court_it_is_asked_of(side):
+    court = CourtModel(width=12.0, half_length=10.0, setting_zone_net_distance=2.5)
+    centre = court.setting_zone_centre(side)
+    assert court.distance_to_net(centre) == pytest.approx(court.setting_zone_net_distance)
+    assert court.side_of(centre) is side
+    assert court.zone_of(centre, side) is AttackZone.RIGHT
+    assert court.slot_at(centre, side) == 2
+    assert centre != CourtModel().setting_zone_centre(side)
+
+
+# -- behind the baseline (FR-29) ----------------------------------------------
+# Where a server stands. Every position is placed relative to the model's own
+# baselines, at a distance STEP small enough to sit inside any free zone.
+
+STEP = 0.01
+
+
+def test_behind_the_near_baseline_is_below_zero(court):
+    assert court.is_behind_baseline(Point(court.width / 2, -STEP), NEAR) is True
+    assert court.is_behind_baseline(Point(court.width / 2, STEP), NEAR) is False
+
+
+def test_behind_the_far_baseline_is_beyond_the_court_s_length(court):
+    assert court.is_behind_baseline(Point(court.width / 2, court.length + STEP), FAR) is True
+    assert court.is_behind_baseline(Point(court.width / 2, court.length - STEP), FAR) is False
+
+
+@pytest.mark.parametrize("side", [NEAR, FAR])
+def test_a_position_on_the_baseline_is_not_behind_it(court, side):
+    on_line = 0.0 if side is NEAR else court.length
+    assert court.is_behind_baseline(Point(court.width / 2, on_line), side) is False
+
+
+def test_behind_one_baseline_is_not_behind_the_other(court):
+    behind_near = Point(court.width / 2, -STEP)
+    behind_far = Point(court.width / 2, court.length + STEP)
+    assert court.is_behind_baseline(behind_near, FAR) is False
+    assert court.is_behind_baseline(behind_far, NEAR) is False
+
+
+@pytest.mark.parametrize("side", [NEAR, FAR])
+def test_the_middle_of_the_court_is_behind_neither_baseline(court, side):
+    assert court.is_behind_baseline(Point(court.width / 2, court.net_y), side) is False
+
+
+@pytest.mark.parametrize("wide_of", ["left", "right"])
+def test_behind_the_baseline_ignores_the_sidelines(court, wide_of):
+    """A server may stand anywhere along the end line, even wide of the court."""
+    x = -1.0 if wide_of == "left" else court.width + 1.0
+    assert court.is_behind_baseline(Point(x, -STEP), NEAR) is True
+    assert court.is_behind_baseline(Point(x, court.length + STEP), FAR) is True
+    assert court.is_behind_baseline(Point(x, court.net_y), NEAR) is False
+
+
+def test_behind_the_far_baseline_follows_the_court_it_is_asked_of():
+    """The far baseline is ``length``, not a number of metres."""
+    shorter = CourtModel(half_length=6.0)
+    position = Point(4.5, shorter.length + STEP)
+    assert shorter.is_behind_baseline(position, FAR) is True
+    assert CourtModel().is_behind_baseline(position, FAR) is False
