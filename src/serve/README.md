@@ -14,9 +14,15 @@ Contact is the observation in the jump whose box top — the raised hand — is 
 
 The serving side is the one not analysed: only the far team serves in these clips. FR-2 keeps the server through his jump because of detector.far_margin_metres; with the old 2 m margin his airborne feet projected outside it and he was dropped.
 
+Which jump is the serve (2026-12-14)
+
+A server's routine has jumps of its own: he hops and bounces the ball well behind the baseline, then steps up and serves from just behind it. On five clips the serve took off 0.2-1.3 m behind the baseline and every routine jump 2.7-5.3 m behind (CourtModel.distance_behind_baseline). So a jump is a serve candidate only when it takes off within serve.max_take_off_metres of the baseline. Candidates closer in time than serve.max_jump_gap_seconds, end to start, form a group, and the serve is the last jump of the first group: a run-up hop came 0.17 s before the serve on rotation_5, while the far team plays again only 1.8 s or more after it.
+
+On the six rotation clips, by eye: rotation_1 127 (eye 129), rotation_2 131 (130-131), rotation_4 166 (165-166), rotation_5 125 (126, the run-up hop at 117-119 set aside), rotation_6 138 (139). rotation_3 is unresolved: its only jump is a hop 4.9 m back, and the real serve at about 139 is not seen as a jump.
+
 What it reports
 
-Exactly one jump from behind the baseline: resolved, confidence how far the highest rise cleared the threshold as a fraction of it, capped at 1. None: unresolved — a standing float serve (not handled, by decision) or a server that was not detected or tracked, which look the same. More than one: unresolved, naming them.
+A candidate: resolved, confidence how far the chosen jump's highest rise cleared the threshold as a fraction of it, capped at 1, with notes naming the jumps set aside as routine, run-up or rally. None: unresolved — a standing float serve (not handled, by decision) or a server that was not detected or tracked, which look the same.
 
 What it deliberately does not do
 
@@ -37,6 +43,8 @@ Config
 
 serve.min_jump_box_heights     0.15  rise that counts as off the floor; starting value, one clip
 serve.standing_window_seconds  1.0   look-back for where he last stood; starting value, one clip
+serve.max_take_off_metres      2.0   furthest take-off behind the baseline for a serve candidate
+serve.max_jump_gap_seconds     1.0   largest gap within one group of candidate jumps
 detector.far_margin_metres     8.0   FR-2's; keeps the server through his jump
 
 CLI

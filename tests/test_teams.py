@@ -480,10 +480,195 @@ def test_a_colour_just_beyond_one_reach_off_the_line_is_not_a_blend(stage: TeamS
 
 
 def test_the_blend_line_ends_at_the_team_colours(stage: TeamSeparator) -> None:
-    """On the line's extension past a team, but far from that team, is not a blend."""
+    """On the line's extension past a team, two reaches beyond it, is not a blend:
+    it is that team's jersey, more saturated (decided 2026-12-14)."""
     past_far = (FAR_JERSEY[0] + 2 * RADIUS, 0.0)
     result = stage.separate(lineup() + [track(7, past_far, FAR_Y)])
-    assert verdict(result, 7).reason is Reason.NO_TEAM_COLOUR
+    v = verdict(result, 7)
+    assert v.reason is not Reason.BLEND
+    assert (v.team, v.is_libero, v.reason) == (CourtSide.FAR, False, Reason.PAST_TEAM_COLOUR)
+    assert not any("blend" in note for note in result.notes)
+
+
+# --- Past a team's colour, away from the other ----------------------------------
+#
+# The teams lie on the first axis, NEAR_JERSEY at 0 and FAR_JERSEY at 4 reaches,
+# so "past the near end" is a negative first component, "past the far end" one
+# beyond FAR_JERSEY's, and the distance off the line is the second component.
+
+# Two reaches past each team, on the line: out of reach of both team colours.
+PAST_NEAR = (NEAR_JERSEY[0] - 2 * RADIUS, 0.0)
+PAST_FAR = (FAR_JERSEY[0] + 2 * RADIUS, 0.0)
+
+
+def _off_line(colour: tuple, off: float) -> tuple:
+    return (colour[0], off)
+
+
+@pytest.mark.parametrize(
+    "colour, y, side",
+    (
+        (PAST_NEAR, NEAR_Y, CourtSide.NEAR),
+        (_off_line(PAST_NEAR, 0.5 * RADIUS), NEAR_Y, CourtSide.NEAR),
+        (PAST_FAR, FAR_Y, CourtSide.FAR),
+        (_off_line(PAST_FAR, -0.5 * RADIUS), FAR_Y, CourtSide.FAR),
+    ),
+    ids=("past-near-on-line", "past-near-off-line", "past-far-on-line", "past-far-off-line"),
+)
+def test_a_colour_past_a_team_away_from_the_other_wears_that_team(
+    stage: TeamSeparator, colour: tuple, y: float, side: CourtSide
+) -> None:
+    assert min(math.dist(colour, NEAR_JERSEY), math.dist(colour, FAR_JERSEY)) > RADIUS
+    result = stage.separate(lineup() + [track(7, colour, y)])
+    v = verdict(result, 7)
+    assert (v.team, v.is_libero, v.reason) == (side, False, Reason.PAST_TEAM_COLOUR)
+    assert 7 in result.team_tracks(side)
+
+
+def test_the_team_a_past_colour_gets_is_the_end_it_lies_past_not_the_side_it_stands_on(
+    stage: TeamSeparator,
+) -> None:
+    """Both directions in one run, so a rule that hands every past colour to one
+    team, or to the side's team, cannot pass."""
+    result = stage.separate(lineup() + [track(7, PAST_NEAR, NEAR_Y), track(17, PAST_FAR, FAR_Y)])
+    assert verdict(result, 7).team is CourtSide.NEAR
+    assert verdict(result, 17).team is CourtSide.FAR
+
+
+@pytest.mark.parametrize(
+    "colour, y, side",
+    ((PAST_NEAR, NEAR_Y, CourtSide.NEAR), (PAST_FAR, FAR_Y, CourtSide.FAR)),
+    ids=("near", "far"),
+)
+def test_a_colour_exactly_one_reach_off_the_line_past_a_team_still_wears_it(
+    stage: TeamSeparator, colour: tuple, y: float, side: CourtSide
+) -> None:
+    result = stage.separate(lineup() + [track(7, _off_line(colour, RADIUS), y)])
+    v = verdict(result, 7)
+    assert (v.team, v.reason) == (side, Reason.PAST_TEAM_COLOUR)
+
+
+def test_a_far_side_colour_past_a_team_but_beyond_one_reach_off_the_line_fits_no_team(
+    stage: TeamSeparator,
+) -> None:
+    off = math.nextafter(RADIUS, math.inf)
+    result = stage.separate(lineup() + [track(17, _off_line(PAST_FAR, off), FAR_Y)])
+    v = verdict(result, 17)
+    assert (v.team, v.is_libero, v.reason) == (None, False, Reason.NO_TEAM_COLOUR)
+
+
+def test_a_near_side_colour_past_a_team_but_off_the_line_is_still_a_libero_candidate(
+    stage: TeamSeparator,
+) -> None:
+    off = math.nextafter(RADIUS, math.inf)
+    colour = _off_line(PAST_NEAR, off)
+    result = stage.separate(lineup() + [track(7, colour, NEAR_Y)])
+    v = verdict(result, 7)
+    assert (v.team, v.is_libero, v.reason) == (CourtSide.NEAR, True, Reason.LIBERO_COLOUR)
+    assert result.libero_colour == colour
+
+
+@pytest.mark.parametrize(
+    "colour, y, side",
+    (
+        ((NEAR_JERSEY[0] - 0.5 * RADIUS, 0.5 * RADIUS), NEAR_Y, CourtSide.NEAR),
+        ((FAR_JERSEY[0] + 0.5 * RADIUS, -0.5 * RADIUS), FAR_Y, CourtSide.FAR),
+    ),
+    ids=("near", "far"),
+)
+def test_a_colour_past_a_team_but_within_its_reach_keeps_the_ordinary_team_colour(
+    stage: TeamSeparator, colour: tuple, y: float, side: CourtSide
+) -> None:
+    team_colour = NEAR_JERSEY if side is CourtSide.NEAR else FAR_JERSEY
+    assert math.dist(colour, team_colour) <= RADIUS
+    result = stage.separate(lineup() + [track(7, colour, y)])
+    v = verdict(result, 7)
+    assert (v.team, v.reason) == (side, Reason.TEAM_COLOUR)
+    assert not any("past their team's" in note for note in result.notes)
+
+
+def test_a_colour_between_the_teams_off_the_line_is_not_taken_as_past_either_team(
+    stage: TeamSeparator,
+) -> None:
+    """Projects inside the segment and lies within a reach of the infinite line
+    at its end: the old rules decide, so it is a blend, not a team."""
+    near_end_blend = (NEAR_JERSEY[0] + 1.5 * RADIUS, 0.5 * RADIUS)
+    result = stage.separate(lineup() + [track(7, near_end_blend, NEAR_Y)])
+    v = verdict(result, 7)
+    assert (v.team, v.reason) == (None, Reason.BLEND)
+
+
+@pytest.mark.parametrize(
+    "colour, y", ((PAST_NEAR, FAR_Y), (PAST_FAR, NEAR_Y)), ids=("near-past-far-side", "far-past-near-side")
+)
+def test_a_colour_past_a_team_on_the_other_teams_side_is_a_side_conflict(
+    stage: TeamSeparator, colour: tuple, y: float
+) -> None:
+    result = stage.separate(lineup() + [track(7, colour, y)])
+    v = verdict(result, 7)
+    assert (v.team, v.is_libero, v.reason) == (None, False, Reason.SIDE_CONFLICT)
+    assert result.side_conflicts() == (7,)
+    note_containing(result, "tracks [7] wear one team's colour")
+    assert not any("past their team's" in note for note in result.notes)
+
+
+def test_a_colour_past_the_near_team_is_never_the_libero(stage: TeamSeparator) -> None:
+    """The only near-side track out of reach of the near colour: under the old
+    rules it would have been named the libero."""
+    result = stage.separate(lineup() + [track(7, PAST_NEAR, NEAR_Y)])
+    assert result.libero_tracks() == ()
+    assert result.libero_colour is None
+    assert result.libero_clarity is None
+    note_containing(result, "no libero found: no near-side track wears a colour off the line")
+
+
+def test_a_colour_past_the_near_team_does_not_disturb_the_real_libero(stage: TeamSeparator) -> None:
+    result = stage.separate(
+        lineup() + [track(7, LIBERO_JERSEY, NEAR_Y), track(8, PAST_NEAR, NEAR_Y)]
+    )
+    assert result.libero_tracks() == (7,)
+    assert result.libero_colour == LIBERO_JERSEY
+    assert verdict(result, 8).reason is Reason.PAST_TEAM_COLOUR
+
+
+def test_a_colour_past_the_near_team_counts_toward_near_side_coverage(
+    stage: TeamSeparator,
+) -> None:
+    result = stage.separate(lineup() + [track(7, PAST_NEAR, NEAR_Y, n=LONG)])
+    assert result.coverage == 1.0
+    assert result.confidence == 1.0
+
+
+def test_a_past_colour_is_counted_in_its_teams_track_count(stage: TeamSeparator) -> None:
+    tracks = lineup() + [track(7, PAST_NEAR, NEAR_Y), track(17, PAST_FAR, FAR_Y)]
+    result = stage.separate(tracks)
+    note_containing(
+        result,
+        f"{len(NEAR_IDS) + 1} near tracks and {len(FAR_IDS) + 1} far tracks by colour, "
+        f"of {len(tracks)}",
+    )
+
+
+def test_a_note_names_every_track_past_its_teams_colour(stage: TeamSeparator) -> None:
+    result = stage.separate(
+        lineup()
+        + [
+            track(7, PAST_NEAR, NEAR_Y),
+            track(17, PAST_FAR, FAR_Y),
+            track(8, BLEND_COLOUR, NEAR_Y),
+            track(9, NEAR_JERSEY, NEAR_Y),
+        ]
+    )
+    note = note_containing(result, "past their team's")
+    assert note.startswith("tracks [7, 17] wear a colour past their team's")
+
+
+def test_no_past_colour_note_when_no_track_lies_past_a_team(stage: TeamSeparator) -> None:
+    result = stage.separate(
+        lineup() + [track(7, BLEND_COLOUR, NEAR_Y), track(8, LIBERO_JERSEY, NEAR_Y)]
+    )
+    assert not any("past their team's" in note for note in result.notes)
+    assert Reason.PAST_TEAM_COLOUR not in {v.reason for v in result.tracks}
 
 
 def test_a_near_side_blend_is_never_named_the_libero(stage: TeamSeparator) -> None:
@@ -802,7 +987,7 @@ def test_each_kind_of_unexplained_track_is_counted_in_a_note(stage: TeamSeparato
 
 def test_a_clean_run_has_no_notes_about_problems(stage: TeamSeparator) -> None:
     result = stage.separate(lineup())
-    for text in ("blend", "no libero explains", "fewer than", "other side"):
+    for text in ("blend", "no libero explains", "fewer than", "other side", "past their team's"):
         assert not any(text in note for note in result.notes), text
 
 

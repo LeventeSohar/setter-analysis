@@ -34,7 +34,13 @@ Behind the far baseline an advertising board can hide a person's legs. On rally_
 
 The edge is found per call: the bottom row on which far-side boxes past the margin pile up in the most frames, ties going to the densest row. Row 176-177 on rally_0011 (every detected server box from frame 133 to 147 is a continuation, his raised hand at 139), row 209 on rally_0001, in 97-100% of frames on both.
 
-It does not detect the ball. FR-3 is unimplemented. YOLO's sports ball class finds zero to one ball across the twenty reference stills, which is not a basis for anything, and nothing in the section 13 pipeline uses the ball. It needs its own approach.
+The ball (FR-3, ball.py, 2026-12-14)
+
+The ball is found by its own stage in this component, because it uses the same YOLO seam (yolo.py, balls()) and no stage may import another. Deferred until then because YOLO's sports ball class found zero to one ball per still at FR-2's confidence; asked for that class at ball.min_confidence (0.05) on consecutive frames it finds the ball in 49-98% of the frames after serve contact on the six rotation clips, as a smooth arc among noise (a static object found frame after frame; faint hits near the floor). BallTracker joins candidates into paths: a path takes a candidate within ball.max_speed_pixels_per_second, cheapest pair first (one ball, the rest noise); it closes after ball.max_gap_seconds unseen, never filling a gap; it is kept with ball.min_track_points points spanning ball.min_track_travel_pixels. Each frame's position is the longest kept path's point there. Positions are image pixels: the ball is off the plane the calibration maps, and frames[].ballPosition is documented so in schema 0.3.0.
+
+python -m src.detect frames... --dataset d.json --ball --first-index N [--write out.json] runs it; exit 0 when the ball is placed in any frame, 2 when in none.
+
+On the six clips, contact to 4 s after: coverage 24-79%; the path's lowest point between a fall and a rise sits at the set on rotation_2 (194), rotation_5 (198) and rotation_6 (213). The set contact itself is read off the paths by a later stage.
 
 Config
 Key	Meaning
@@ -45,7 +51,13 @@ detector.far_margin_metres	8.0. The same, behind the far baseline only, where a 
 detector.occluder_row_tolerance_pixels	5.0. How close a box's bottom edge must be to the occluding edge to be a continuation; rally_0011's pile-up spans about +-4.8 px
 detector.min_occluder_frame_fraction	0.5. How many of the frames must have a box ending on a row for it to be an occluding edge; measured 0.97-1.00
 
-All are starting values from one or two clips. min_box_height_pixels is resolution-dependent and would be wrong at 1080p; see CONTEXT.md section 12.
+ball.min_confidence	0.05. Ball boxes at or above it are candidates (FR-3)
+ball.max_speed_pixels_per_second	1800. Fastest a path may move; the ball's arcs move 150-1050 px/s
+ball.max_gap_seconds	0.17. A path unseen for longer is closed
+ball.min_track_points	6. Fewest points in a kept path
+ball.min_track_travel_pixels	60. Least span of a kept path; a static object moves 0-2 px
+
+All are starting values from one to six clips. min_box_height_pixels is resolution-dependent and would be wrong at 1080p; see CONTEXT.md section 12.
 
 Detection quality, measured
 

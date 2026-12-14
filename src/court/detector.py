@@ -52,6 +52,7 @@ import dataclasses
 import math
 from dataclasses import dataclass, field
 from itertools import combinations
+from statistics import median
 from typing import Any, Iterable, Optional, Protocol, Sequence
 
 from src.court.perspective import PerspectiveModel, fit
@@ -760,22 +761,41 @@ class CourtDetector:
     def _spanning_segment(
         self, group: Sequence[tuple[int, LineSegment]]
     ) -> LineSegment:
-        """Return the segment joining a group's two furthest endpoints.
+        """Return the line a group's fragments lie on, as long as they reach.
 
-        The reassembled line, rather than the longest fragment of it: FR-6/7
-        intersects these to find corners, and a fragment that stops short of
-        a corner moves the intersection.
+        Its angle is the median of the members' angles and its offset the median
+        of their midpoints' distances along the normal, so strays that joined
+        the group cannot tilt or shift it while they are a minority of three or
+        more members (with two members the median is their mean, so a line seen
+        as one fragment is still moved by one stray); its ends are the furthest
+        projections of the members' endpoints onto it. The group's ``extent``,
+        used by the length check, still measures raw endpoints, so a stray can
+        lengthen that without lengthening this segment as much. The reassembled line,
+        rather than the longest fragment: FR-6/7 intersects these to find
+        corners. Until 2026-12-14 this joined the two furthest endpoints, and
+        one fragment then defined the line: on rotation_3 a near-vertical
+        fragment sharing the left sideline's rho tilted it from -55 to -43
+        degrees, and on rotation_4 two strays 8 px below the far baseline,
+        seen in 2 of 15 frames, moved it 8 px.
         """
-        points = self._endpoints(group)
-        best = None
-        for index, a in enumerate(points):
-            for b in points[index + 1 :]:
-                distance = math.hypot(b.x - a.x, b.y - a.y)
-                if best is None or distance > best[0]:
-                    best = (distance, a, b)
-        if best is None:
-            return group[0][1]
-        return LineSegment(start=best[1], end=best[2])
+        members = [segment for _, segment in group]
+        theta = math.radians(median(segment.angle_degrees for segment in members))
+        along = (math.cos(theta), math.sin(theta))
+        normal = (-along[1], along[0])
+        offset = median(
+            segment.midpoint.x * normal[0] + segment.midpoint.y * normal[1] for segment in members
+        )
+        reach = [
+            point.x * along[0] + point.y * along[1]
+            for segment in members
+            for point in (segment.start, segment.end)
+        ]
+
+        def point_at(t: float) -> Point:
+            """Return the point ``t`` pixels along the fitted line."""
+            return Point(x=offset * normal[0] + t * along[0], y=offset * normal[1] + t * along[1])
+
+        return LineSegment(start=point_at(min(reach)), end=point_at(max(reach)))
 
     def _drop_short(
         self, candidates: Sequence[LineCandidate], minimum: float

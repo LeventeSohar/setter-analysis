@@ -12,7 +12,7 @@ The near colour is the per-axis median of every observation in the tracks whose 
 
 Why one radius does three jobs
 
-A track wears a team's colour when its colour lies within teams.max_colour_distance of it. A track within reach of neither is one of three things, told apart by where its colour lies:
+A track wears a team's colour when its colour lies within teams.max_colour_distance of it. It also wears that team's colour, more saturated, when its colour lies past one team's colour on the side away from the other and within the same radius of the line through the two (reason PAST_TEAM_COLOUR, added 2026-12-14): on rally_0011 the near team's tracks spread along a* from 12 to 62, and #24 reads (62, 13), 26 from the near colour, 69 from the far and 11.8 off the line; no other track on either clip lies past a team. A track that is neither is one of three things, told apart by where its colour lies:
 
 - a blend, within the same radius of the line between the two team colours. A torso crop through an opposing body at the net mixes the jerseys and lands on that line;
 - the libero, off that line, on the near side, and within reach of the libero colour — the pooled median of every such near-side track;

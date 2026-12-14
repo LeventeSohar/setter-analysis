@@ -166,6 +166,15 @@ class CourtModel:
             return position.y < 0.0
         return position.y > self.length
 
+    def distance_behind_baseline(self, position: Point, side: CourtSide) -> float:
+        """Return how far a position lies beyond a side's own baseline, in metres.
+
+        Negative on the court side of the line. Where a server takes off from.
+        """
+        if side is CourtSide.NEAR:
+            return -position.y
+        return position.y - self.length
+
     def is_front_row(self, position: Point) -> bool:
         return self.distance_to_net(position) <= self.attack_line_distance
 

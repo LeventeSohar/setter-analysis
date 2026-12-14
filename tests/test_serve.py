@@ -44,6 +44,8 @@ from src.dataset.schema import (
 )
 from src.serve.cli import EXIT_FAILED, EXIT_RESOLVED, EXIT_UNRESOLVED, describe, main
 from src.serve.detector import (
+    CONFIG_KEY_MAX_JUMP_GAP,
+    CONFIG_KEY_MAX_TAKE_OFF,
     CONFIG_KEY_MIN_JUMP,
     CONFIG_KEY_STANDING_WINDOW,
     Jump,
@@ -65,11 +67,19 @@ MIN_JUMP = 0.25
 STANDING_WINDOW = 1.0
 FPS = 30.0
 WINDOW_FRAMES = int(STANDING_WINDOW * FPS)
+# Metres behind the serving baseline a candidate may take off from, and the
+# seconds that join candidates into one group. Neither is the shipped value.
+MAX_TAKE_OFF = 2.5
+MAX_JUMP_GAP = 0.5
+GAP_FRAMES = int(MAX_JUMP_GAP * FPS)
 
 SETTINGS = {
     CONFIG_KEY_MIN_JUMP: MIN_JUMP,
     CONFIG_KEY_STANDING_WINDOW: STANDING_WINDOW,
+    CONFIG_KEY_MAX_TAKE_OFF: MAX_TAKE_OFF,
+    CONFIG_KEY_MAX_JUMP_GAP: MAX_JUMP_GAP,
 }
+KEYS = tuple(SETTINGS)
 
 HEIGHT = 200.0
 STAND_FOOT = 400.0
@@ -77,7 +87,9 @@ STAND_FRAMES = 10
 LAND_FRAMES = 5
 
 COURT = CourtModel()
-BEHIND_FAR = Point(x=COURT.width / 2, y=COURT.length + 2.0)
+BEHIND_FAR = Point(x=COURT.width / 2, y=COURT.length + MAX_TAKE_OFF / 2)
+# Further back than any candidate may take off: the server's routine.
+ROUTINE_FAR = Point(x=COURT.width / 2, y=COURT.length + 2 * MAX_TAKE_OFF)
 INSIDE_FAR = Point(x=COURT.width / 2, y=COURT.length - 1.0)
 AT_FAR_NET = Point(x=COURT.width / 2, y=COURT.net_y + 1.0)
 BEHIND_NEAR = Point(x=COURT.width / 2, y=-2.0)
@@ -213,14 +225,14 @@ def rises(*multiples: float) -> list[float]:
 # -- 1. Construction ----------------------------------------------------------
 
 
-@pytest.mark.parametrize("key", (CONFIG_KEY_MIN_JUMP, CONFIG_KEY_STANDING_WINDOW))
+@pytest.mark.parametrize("key", KEYS)
 def test_an_unset_threshold_fails_at_construction_naming_the_key(key: str) -> None:
     partial = {k: v for k, v in SETTINGS.items() if k != key}
     with pytest.raises(ServeError, match=re.escape(key) + " is not available"):
         ServeDetector(StubConfig(partial))
 
 
-@pytest.mark.parametrize("key", (CONFIG_KEY_MIN_JUMP, CONFIG_KEY_STANDING_WINDOW))
+@pytest.mark.parametrize("key", KEYS)
 @pytest.mark.parametrize("value", ("0.25", None, True, [0.25]), ids=("str", "none", "bool", "list"))
 def test_a_threshold_that_is_not_a_number_is_refused(key: str, value: object) -> None:
     """``True`` included: it is an int in Python and would pass as 1."""
@@ -228,7 +240,7 @@ def test_a_threshold_that_is_not_a_number_is_refused(key: str, value: object) ->
         ServeDetector(StubConfig({**SETTINGS, key: value}))
 
 
-@pytest.mark.parametrize("key", (CONFIG_KEY_MIN_JUMP, CONFIG_KEY_STANDING_WINDOW))
+@pytest.mark.parametrize("key", KEYS)
 @pytest.mark.parametrize("value", (0, 0.0, -0.1, math.nan, math.inf, -math.inf))
 def test_a_threshold_that_is_not_a_positive_finite_number_is_refused(
     key: str, value: float
@@ -527,20 +539,18 @@ def test_an_observation_in_a_frame_the_dataset_does_not_list_is_ignored(
     assert result.jumps == ()
 
 
-def test_two_jumps_report_unresolved_naming_both(stage: ServeDetector) -> None:
-    """More than one reports rather than guessing which was the serve."""
-    later = first_airborne() + 20
+def test_two_jumps_far_apart_in_time_resolve_on_the_first(stage: ServeDetector) -> None:
+    """'More than one jump' used to report unresolved; now the first group wins."""
+    later = first_airborne(start=20)
     observations = serve(rises(3, 3), track=3) + serve(rises(3, 3), track=9, start=20)
+    assert later - (first_airborne() + 1) > GAP_FRAMES, "precondition: two groups"
     result = stage.detect(clip(observations))
-    assert result.is_resolved is False
-    assert result.confidence == 0.0
-    assert result.contact_frame is None
-    assert result.server_track is None
+    assert result.is_resolved is True
+    assert result.server_track == 3
+    assert result.contact_frame == first_airborne()
     assert [jump.track_id for jump in result.jumps] == [3, 9]
     notes = " ".join(result.notes)
-    assert "2 jumps from behind the FAR baseline" in notes
-    assert "track 3" in notes and "track 9" in notes
-    assert f"frames {later}-{later + 1}" in notes
+    assert "track 9" in notes and f"frames {later}-{later + 1}" in notes
 
 
 def test_two_jumps_are_listed_in_the_order_they_began(stage: ServeDetector) -> None:
@@ -549,11 +559,241 @@ def test_two_jumps_are_listed_in_the_order_they_began(stage: ServeDetector) -> N
     assert [jump.track_id for jump in result.jumps] == [9, 3]
 
 
-def test_one_track_jumping_twice_is_two_jumps(stage: ServeDetector) -> None:
+def test_one_track_jumping_twice_is_two_jumps_and_still_resolves(stage: ServeDetector) -> None:
     observations = serve(rises(3, 3)) + serve(rises(3, 3), start=STAND_FRAMES + 2 + LAND_FRAMES)
     result = stage.detect(clip(observations))
-    assert result.is_resolved is False
+    assert result.is_resolved is True
     assert len(result.jumps) == 2
+
+
+# -- 4b. Which jump is the serve ---------------------------------------------
+
+
+def hops(
+    segments: Sequence[tuple[int, Point, Sequence[float]]],
+    track: int = SERVER,
+    start: int = 0,
+) -> tuple[list[PlayerObservation], list[tuple[int, int]]]:
+    """One track standing and jumping in turn.
+
+    Each segment is ``(standing frames, where, rises)``: stand that many frames
+    at ``where``, then leave the floor there with those rises, one per frame.
+    The track lands for ``LAND_FRAMES`` at the end. Returns the observations
+    and each jump's (first, last) airborne frame.
+    """
+    frame = start
+    out: list[PlayerObservation] = []
+    spans = []
+    where = BEHIND_FAR
+    for stand, where, airborne in segments:
+        for _ in range(stand):
+            out.append(seen(frame, track, 0.0, where))
+            frame += 1
+        spans.append((frame, frame + len(airborne) - 1))
+        for rise in airborne:
+            out.append(seen(frame, track, rise, where))
+            frame += 1
+    for _ in range(LAND_FRAMES):
+        out.append(seen(frame, track, 0.0, where))
+        frame += 1
+    return out, spans
+
+
+def notes_of(result: ServeResult) -> str:
+    return " ".join(result.notes)
+
+
+def gap_seconds(dataset: Dataset, earlier_last: int, later_first: int) -> float:
+    """The gap the stage measures, from the dataset's own timestamps."""
+    times = {frame.index: frame.timestamp for frame in dataset.frames}
+    return times[later_first] - times[earlier_last]
+
+
+def test_a_jump_taking_off_too_far_behind_the_baseline_is_not_a_candidate(
+    stage: ServeDetector,
+) -> None:
+    observations, [(first, last)] = hops([(STAND_FRAMES, ROUTINE_FAR, rises(3, 3))])
+    result = stage.detect(clip(observations))
+    assert result.is_resolved is False
+    assert result.confidence == 0.0
+    assert result.contact_frame is None and result.server_track is None
+    assert len(result.jumps) == 1, "the rejected jump is still reported"
+    notes = notes_of(result)
+    assert f"taking off within {MAX_TAKE_OFF:g} m behind its baseline" in notes
+    assert f"1 jump(s) took off more than {MAX_TAKE_OFF:g} m behind the baseline" in notes
+    assert "the server's routine rather than a serve" in notes
+    assert f"track {SERVER} off the floor frames {first}-{last}" in notes
+
+
+def test_a_take_off_exactly_at_the_limit_is_a_candidate() -> None:
+    """'within ``serve.max_take_off_metres``', inclusive."""
+    observations, _ = hops([(STAND_FRAMES, ROUTINE_FAR, rises(3, 3))])
+    limit = COURT.distance_behind_baseline(ROUTINE_FAR, FAR)
+    at_limit = ServeDetector(StubConfig({**SETTINGS, CONFIG_KEY_MAX_TAKE_OFF: limit}))
+    assert at_limit.detect(clip(observations)).is_resolved is True
+    short = ServeDetector(
+        StubConfig({**SETTINGS, CONFIG_KEY_MAX_TAKE_OFF: math.nextafter(limit, 0.0)})
+    )
+    assert short.detect(clip(observations)).is_resolved is False
+
+
+def test_the_take_off_limit_is_measured_from_the_serving_side_s_baseline() -> None:
+    """A near-side server's distance is -y, not y - length."""
+    behind_near = Point(x=COURT.width / 2, y=-MAX_TAKE_OFF / 2)
+    routine_near = Point(x=COURT.width / 2, y=-2 * MAX_TAKE_OFF)
+    stage = ServeDetector(StubConfig(SETTINGS))
+    for at, resolved in ((behind_near, True), (routine_near, False)):
+        observations, _ = hops([(STAND_FRAMES, at, rises(3, 3))])
+        result = stage.detect(clip(observations, teams={SERVER: NEAR}, analysed=FAR))
+        assert result.is_resolved is resolved, at
+
+
+def test_a_routine_hop_before_the_serve_is_noted_and_the_serve_is_chosen(
+    stage: ServeDetector,
+) -> None:
+    observations, [hop, jump] = hops(
+        [(STAND_FRAMES, ROUTINE_FAR, rises(3, 3)), (GAP_FRAMES // 3, BEHIND_FAR, rises(2, 2))]
+    )
+    result = stage.detect(clip(observations))
+    assert result.is_resolved is True
+    assert result.contact_frame == jump[0]
+    assert [j.first for j in result.jumps] == [hop[0], jump[0]]
+    notes = notes_of(result)
+    assert "the server's routine rather than a serve" in notes
+    assert f"frames {hop[0]}-{hop[1]}" in notes
+
+
+def test_a_routine_hop_just_after_the_serve_is_never_chosen(stage: ServeDetector) -> None:
+    """Were it a candidate it would be within the gap, so the last of the group."""
+    observations, [jump, hop] = hops(
+        [(STAND_FRAMES, BEHIND_FAR, rises(2, 2)), (GAP_FRAMES // 3, ROUTINE_FAR, rises(3, 3))]
+    )
+    result = stage.detect(clip(observations))
+    assert result.is_resolved is True
+    assert result.contact_frame == jump[0]
+    assert "the server's routine rather than a serve" in notes_of(result)
+    assert f"frames {hop[0]}-{hop[1]}" in notes_of(result)
+
+
+def test_the_serve_is_the_last_jump_of_a_run_up(stage: ServeDetector) -> None:
+    observations, [run_up, jump] = hops(
+        [(STAND_FRAMES, BEHIND_FAR, rises(2, 2)), (GAP_FRAMES // 3, BEHIND_FAR, rises(2, 3, 2))]
+    )
+    result = stage.detect(clip(observations))
+    assert result.is_resolved is True
+    assert result.contact_frame == jump[0] + 1
+    assert result.server_track == SERVER
+    notes = notes_of(result)
+    assert f"frames {jump[0]}-{jump[1]}" in result.notes[0], "the serve is described first"
+    assert f"1 jump(s) just before it, within {MAX_JUMP_GAP:g} s, taken as the run-up" in notes
+    assert f"frames {run_up[0]}-{run_up[1]}" in notes
+
+
+def test_the_server_is_the_track_of_the_last_jump_not_the_first(stage: ServeDetector) -> None:
+    first_obs, [run_up] = hops([(STAND_FRAMES, BEHIND_FAR, rises(2, 2))], track=3)
+    start = run_up[1] + GAP_FRAMES // 3 - STAND_FRAMES
+    second_obs, [jump] = hops([(STAND_FRAMES, BEHIND_FAR, rises(2, 2))], track=9, start=start)
+    result = stage.detect(clip(first_obs + second_obs))
+    assert result.server_track == 9
+    assert result.contact_frame == jump[0]
+
+
+def test_a_later_group_is_the_rally_and_is_ignored(stage: ServeDetector) -> None:
+    observations, [jump, rally] = hops(
+        [(STAND_FRAMES, BEHIND_FAR, rises(2, 2)), (2 * GAP_FRAMES, BEHIND_FAR, rises(3, 3))]
+    )
+    result = stage.detect(clip(observations))
+    assert result.is_resolved is True
+    assert result.contact_frame == jump[0]
+    notes = notes_of(result)
+    assert (
+        f"1 later jump(s) from behind the baseline, after a gap of more than "
+        f"{MAX_JUMP_GAP:g} s, taken as the rally" in notes
+    )
+    assert f"frames {rally[0]}-{rally[1]}" in notes
+    assert "run-up" not in notes
+
+
+def test_a_gap_of_exactly_the_limit_joins_the_group(stage: ServeDetector) -> None:
+    """'within ``serve.max_jump_gap_seconds``', inclusive, measured end to start."""
+    observations, [first, second] = hops(
+        [(STAND_FRAMES, BEHIND_FAR, rises(2, 2)), (GAP_FRAMES, BEHIND_FAR, rises(2, 2))]
+    )
+    dataset = clip(observations)
+    gap = gap_seconds(dataset, first[1], second[0])
+    joined = ServeDetector(StubConfig({**SETTINGS, CONFIG_KEY_MAX_JUMP_GAP: gap}))
+    assert joined.detect(dataset).contact_frame == second[0]
+    split = ServeDetector(
+        StubConfig({**SETTINGS, CONFIG_KEY_MAX_JUMP_GAP: math.nextafter(gap, 0.0)})
+    )
+    assert split.detect(dataset).contact_frame == first[0]
+
+
+def test_the_gap_is_from_the_previous_jump_s_last_frame_not_its_first(
+    stage: ServeDetector,
+) -> None:
+    """A long jump: its start is beyond the gap from the next, its end within it."""
+    long_air = rises(*([2] * (2 * GAP_FRAMES)))
+    observations, [first, second] = hops(
+        [(STAND_FRAMES, BEHIND_FAR, long_air), (GAP_FRAMES // 3, BEHIND_FAR, rises(2, 2))]
+    )
+    assert second[0] - first[0] > GAP_FRAMES, "precondition"
+    assert stage.detect(clip(observations)).contact_frame == second[0]
+
+
+def test_the_gap_is_from_the_previous_candidate_not_the_group_s_first(
+    stage: ServeDetector,
+) -> None:
+    """A chain of hops each close to the last is one group, however long."""
+    step = GAP_FRAMES // 2
+    observations, spans = hops([(STAND_FRAMES, BEHIND_FAR, rises(2, 2))] + [(step, BEHIND_FAR, rises(2, 2))] * 3)
+    assert spans[-1][0] - spans[0][1] > GAP_FRAMES, "precondition: the chain outlasts one gap"
+    result = stage.detect(clip(observations))
+    assert result.contact_frame == spans[-1][0]
+    assert "3 jump(s) just before it" in notes_of(result)
+
+
+def test_a_routine_hop_does_not_bridge_two_candidates(stage: ServeDetector) -> None:
+    """Grouping is over candidates only: a far-back hop between is not a link."""
+    step = 2 * GAP_FRAMES // 3
+    observations, [jump, hop, later] = hops(
+        [
+            (STAND_FRAMES, BEHIND_FAR, rises(2, 2)),
+            (step, ROUTINE_FAR, rises(2, 2)),
+            (step, BEHIND_FAR, rises(2, 2)),
+        ]
+    )
+    assert later[0] - jump[1] > GAP_FRAMES, "precondition: candidates a gap apart"
+    result = stage.detect(clip(observations))
+    assert result.contact_frame == jump[0]
+    assert "taken as the rally" in notes_of(result)
+
+
+def test_confidence_comes_from_the_chosen_jump_not_the_highest(stage: ServeDetector) -> None:
+    """The run-up and the rally both rise higher; only the serve's rise counts."""
+    observations, [_, jump, _] = hops(
+        [
+            (STAND_FRAMES, BEHIND_FAR, rises(4, 4)),
+            (GAP_FRAMES // 3, BEHIND_FAR, rises(1.25, 1.25)),
+            (2 * GAP_FRAMES, BEHIND_FAR, rises(4, 4)),
+        ]
+    )
+    result = stage.detect(clip(observations))
+    assert result.contact_frame == jump[0]
+    assert result.confidence == pytest.approx(0.25)
+
+
+def test_every_jump_is_reported_whichever_is_chosen(stage: ServeDetector) -> None:
+    observations, spans = hops(
+        [
+            (STAND_FRAMES, ROUTINE_FAR, rises(2, 2)),
+            (GAP_FRAMES // 3, BEHIND_FAR, rises(2, 2)),
+            (GAP_FRAMES // 3, BEHIND_FAR, rises(2, 2)),
+            (2 * GAP_FRAMES, BEHIND_FAR, rises(2, 2)),
+        ]
+    )
+    result = stage.detect(clip(observations))
+    assert [(j.first, j.last) for j in result.jumps] == spans
 
 
 # -- 5. What the stage says it does not do ------------------------------------
@@ -700,8 +940,12 @@ def test_the_cli_exits_two_and_clears_the_contact_when_unresolved(
 def test_the_cli_reads_the_shipped_config_by_default(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
-    """A full box-height jump clears any threshold that is a jump at all."""
-    source = write_dataset(clip(serve([1.0, 1.0])), tmp_path / "in.json")
+    """A full box-height jump clears any threshold that is a jump at all.
+
+    It takes off a hair behind the line, which any take-off limit admits.
+    """
+    just_behind = Point(x=COURT.width / 2, y=COURT.length + 0.01)
+    source = write_dataset(clip(serve([1.0, 1.0], at=just_behind)), tmp_path / "in.json")
     monkeypatch.chdir(REPO_ROOT)
     assert main([str(source)]) == EXIT_RESOLVED
 

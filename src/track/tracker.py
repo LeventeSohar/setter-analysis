@@ -59,13 +59,32 @@ edge, among seated spectators whose boxes end on the same row. One frame cannot
 tell them apart; a track can. So after a frame's detections are matched, a
 live track still unmatched in that frame may take one of the frame's
 continuations, through the same reach and colour gates and the same optimal
-assignment, provided its last detection stood behind the far baseline: a person
-the board cuts off was behind it when last seen whole. A continuation left over
+assignment, provided it is confirmed and its last detection stood behind the far
+baseline: a person the board cuts off was behind it when last seen whole. A
+tentative track is not yet one; on rally_0011 the server's arm-raised frame,
+refused on colour, opened one that sat nearer his continuations, took them all
+and was discarded with them. A continuation left over
 is discarded, and none starts a track. A track closes
 ``track.max_missing_seconds`` after its last detection, not its last
 continuation, so a continuation carries a track and never keeps one alive.
 
-Both rules were learnt the hard way on rally_0011. Without them 38 tracks took
+The server's colour is also matched against his team's
+--------------------------------------------------------
+Decided by the developer 2026-12-14: the server wears his team's jersey and
+stands a little behind the far baseline. His torso band reads differently
+standing, airborne and with his arm raised — on rally_0011 (-6, 18), then
+(-11, 44) to (-8, 47), 24-31 from his own reference — so his track broke at
+take-off. So for a track whose last detection stood behind the far baseline, a
+box is colour-legal within ``track.max_colour_distance`` of either the track's
+reference or the far half's colour: the per-axis median of every detection
+standing between the net and the far baseline, (-5, 30) on rally_0011, against
+which every server box from frame 98 to 147 lies within 20 except the two with
+the arm raised (35-36). This is a pooled colour of a half, not a team: teams
+stay FR-8's. It widens the match for anyone last detected behind the far
+baseline, not only the server — a retriever or official standing there gets it
+too — because nothing earlier than FR-8 knows who serves.
+
+Both continuation rules were learnt the hard way on rally_0011. Without them 38 tracks took
 5263 continuations, none of them last seen behind the far baseline: a track
 missing a few frames reaches a seated spectator's cut-off box, and a spectator,
 being one in every frame, then kept it alive to the end of the clip. The
@@ -365,6 +384,7 @@ class PlayerTracker:
         by_frame: dict[int, list[DetectionLike]] = {index: [] for index, _ in frames}
         for detection in detections:
             by_frame[detection.frame_index].append(detection)
+        far_colour = self._half_colour(detections)
         cut_by_frame: dict[int, list[DetectionLike]] = {index: [] for index, _ in frames}
         for continuation in continuations:
             cut_by_frame[continuation.frame_index].append(continuation)
@@ -404,14 +424,14 @@ class PlayerTracker:
             if not found:
                 empty_frames += 1
                 taken, cut_margins, refused = self._extend(
-                    live, cut_by_frame[frame_index], frame_index, time
+                    live, cut_by_frame[frame_index], frame_index, time, far_colour
                 )
                 continuations_used += taken
                 margins.extend((margin, frame_index) for margin in cut_margins)
                 colour_refusals += refused
                 continue
 
-            matches, frame_margins, refused = self._match(live, found, time)
+            matches, frame_margins, refused = self._match(live, found, time, far_colour)
             margins.extend((margin, frame_index) for margin in frame_margins)
             colour_refusals += refused
 
@@ -428,7 +448,7 @@ class PlayerTracker:
             # unmatched, and before new tracks are opened, so a new track is
             # never offered one.
             taken, cut_margins, refused = self._extend(
-                live, cut_by_frame[frame_index], frame_index, time
+                live, cut_by_frame[frame_index], frame_index, time, far_colour
             )
             continuations_used += taken
             margins.extend((margin, frame_index) for margin in cut_margins)
@@ -493,6 +513,7 @@ class PlayerTracker:
         cut: Sequence[DetectionLike],
         frame_index: int,
         time: float,
+        far_colour: Optional[tuple[float, ...]],
     ) -> tuple[int, list[float], int]:
         """Extend live tracks unmatched in this frame with its continuations.
 
@@ -505,6 +526,7 @@ class PlayerTracker:
             building
             for building in live
             if building.last.frame_index != frame_index
+            and building.track_id is not None
             and self._court.is_behind_baseline(
                 building.last_detected.court_position, CourtSide.FAR
             )
@@ -522,13 +544,17 @@ class PlayerTracker:
             )
             for item in cut
         ]
-        pairs, margins, refused = self._match(waiting, offered, time)
+        pairs, margins, refused = self._match(waiting, offered, time, far_colour)
         for row, column in pairs:
             waiting[row].observations.append(offered[column])
         return len(pairs), margins, refused
 
     def _match(
-        self, live: Sequence[_Building], found: Sequence[TrackedObservation], time: float
+        self,
+        live: Sequence[_Building],
+        found: Sequence[TrackedObservation],
+        time: float,
+        far_colour: Optional[tuple[float, ...]] = None,
     ) -> tuple[list[tuple[int, int]], list[float], int]:
         """Return the legal (track, detection) pairs, each one's margin, and how
         many pairs within motion reach were refused on colour.
@@ -552,14 +578,18 @@ class PlayerTracker:
             gate = self._max_speed * elapsed
             gates.append(gate)
             predicted = self._predict(building, elapsed, gate)
-            colour = building.reference_colour()
+            colours = [building.reference_colour()]
+            if far_colour is not None and self._court.is_behind_baseline(
+                building.last_detected.court_position, CourtSide.FAR
+            ):
+                colours.append(far_colour)
             row: list[Optional[float]] = []
             for observation in found:
                 scale = self._scale(building.last, observation)
                 reach = _distance(building.last.centre, observation.centre) / scale
                 if reach > gate:
                     row.append(None)
-                elif math.dist(colour, observation.appearance) > self._max_colour:
+                elif min(math.dist(colour, observation.appearance) for colour in colours) > self._max_colour:
                     row.append(None)
                     refused += 1
                 else:
@@ -577,6 +607,24 @@ class PlayerTracker:
         ]
         margins = [self._margin(legal, gates, row, column) for row, column in pairs]
         return pairs, margins, refused
+
+    def _half_colour(self, detections: Sequence[DetectionLike]) -> Optional[tuple[float, ...]]:
+        """Return the per-axis median colour of detections in the far half, or None.
+
+        Between the net and the far baseline, where the server's team stands;
+        None when nobody was detected there.
+        """
+        inside = [
+            tuple(float(value) for value in detection.appearance)
+            for detection in detections
+            if self._court.side_of(detection.court_position) is CourtSide.FAR
+            and not self._court.is_behind_baseline(detection.court_position, CourtSide.FAR)
+        ]
+        if not inside:
+            return None
+        return tuple(
+            float(median(colour[axis] for colour in inside)) for axis in range(len(inside[0]))
+        )
 
     def _predict(self, building: _Building, elapsed: float, gate: float) -> Point:
         """Return where the track's box centre should be after ``elapsed``.

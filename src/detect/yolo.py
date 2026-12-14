@@ -32,6 +32,7 @@ count stops improving. The difference between them is how much of the crowd
 they find, which this stage discards anyway."""
 
 PERSON_CLASS = "person"
+BALL_CLASS = "sports ball"
 
 
 class YoloDetector:
@@ -80,6 +81,33 @@ class YoloDetector:
         found: list[tuple[Rect, float]] = []
         for box in result.boxes:
             if names[int(box.cls)] != PERSON_CLASS:
+                continue
+            left, top, right, bottom = (float(v) for v in box.xyxy[0].tolist())
+            found.append(
+                (
+                    Rect(x=left, y=top, width=right - left, height=bottom - top),
+                    float(box.conf),
+                )
+            )
+        return found
+
+    def balls(self, image: Any) -> Sequence[tuple[Rect, float]]:
+        """Return every ball found in one image, as a box and a confidence.
+
+        The same model and confidence as ``people``; FR-3 builds this detector
+        at ``ball.min_confidence``, far lower than FR-2's, because the ball is
+        small and fast and the path, not the confidence, rejects the noise.
+        """
+        options: dict[str, Any] = {"verbose": False, "conf": self._confidence}
+        if self._image_size is not None:
+            options["imgsz"] = self._image_size
+
+        result = self.model(image, **options)[0]
+        names = result.names
+
+        found: list[tuple[Rect, float]] = []
+        for box in result.boxes:
+            if names[int(box.cls)] != BALL_CLASS:
                 continue
             left, top, right, bottom = (float(v) for v in box.xyxy[0].tolist())
             found.append(

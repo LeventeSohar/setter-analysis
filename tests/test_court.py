@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import math
 import re
-from fractions import Fraction
 
 from pathlib import Path
 
@@ -701,6 +700,178 @@ def test_the_line_runs_to_the_furthest_end_of_its_fragments():
     assert max(segment.start.x, segment.end.x) == pytest.approx(1270.0)
 
 
+# -- what a group's fragments make of the line ---------------------------------
+#
+# ``_spanning_segment`` documents the line as the median of its members' angles
+# and of their offsets along its normal, with its ends at the furthest
+# projections of their endpoints onto it. So a minority of stray fragments
+# that joined a group can neither tilt nor shift it, though they can lengthen
+# it. Each stray test below first checks that the rule it replaced, joining the
+# two furthest endpoints, *would* have moved the line, so the test can fail.
+
+# Strays are added to this many of ``frames_of()``'s ten frames: a minority of
+# the group's members in the whole and in each half.
+STRAY_FRAMES = 2
+
+# A near-vertical fragment, as a standing player's leg returns one. It leans
+# the same way as the left sideline, so it is grouped with it when its rho
+# matches, which ``steep_stray`` arranges.
+STRAY_LEG_ANGLE_DEGREES = -88.0
+
+# The far baseline's strays on rotation_4 lay 8 px below it, per the docstring;
+# inside the 10 px merge tolerance, so they join its group.
+STRAY_ROW_OFFSET_PIXELS = 8.0
+
+# How far the cross-line stray runs past the right side line, as a fraction of
+# the court's width there: past the 0.05 overhang a court line may have on
+# both sides, which one side only is allowed to exceed.
+STRAY_OVERHANG_FRACTION = 0.25
+
+# The old rule's tilt and shift, below, are required to exceed these, so the
+# stray tests can tell the two rules apart by a wide margin.
+OLD_RULE_TILT_DEGREES = 5.0
+OLD_RULE_SHIFT_PIXELS = 1.0
+
+
+def assert_same_segment(found: LineSegment, expected: LineSegment) -> None:
+    """Assert two segments have the same ends, either way round, to float precision."""
+    ends = {(round(p.x, 6), round(p.y, 6)) for p in (found.start, found.end)}
+    wanted = {(round(p.x, 6), round(p.y, 6)) for p in (expected.start, expected.end)}
+    assert ends == wanted
+
+
+def centre_row(segment: LineSegment) -> float:
+    """Return where a near-horizontal segment's line crosses the frame's centre column."""
+    slope = (segment.end.y - segment.start.y) / (segment.end.x - segment.start.x)
+    return segment.start.y + slope * (FRAME.width / 2.0 - segment.start.x)
+
+
+def steep_stray(side: LineSegment, angle_degrees: float) -> LineSegment:
+    """A segment at ``angle_degrees`` with the same rho as ``side``, over the same rows.
+
+    Rho is ``|-dy*x + dx*y|`` for a unit direction (dx, dy); the column at each
+    row is solved so it equals ``side``'s.
+    """
+    theta = math.radians(angle_degrees)
+    dx, dy = math.cos(theta), math.sin(theta)
+
+    def column(row: float) -> float:
+        return (dx * row - side.rho) / dy
+
+    return LineSegment(
+        start=Point(x=column(side.start.y), y=side.start.y),
+        end=Point(x=column(side.end.y), y=side.end.y),
+    )
+
+
+def far_baseline_stray() -> LineSegment:
+    """A short-of-the-left, past-the-right fragment a few px below the far baseline."""
+    row = court_rows()[CourtLine.FAR_BASELINE]
+    left, right = court_span(row)
+    width = right - left
+    return cross(
+        row + STRAY_ROW_OFFSET_PIXELS,
+        x0=left + width * (1.0 - FLOOR_GRAPHIC_COVERAGE),
+        x1=right + width * STRAY_OVERHANG_FRACTION,
+    )
+
+
+def with_strays(stray: LineSegment) -> list[list[LineSegment]]:
+    """A full court with ``stray`` added to the first ``STRAY_FRAMES`` frames."""
+    frames = frames_of()
+    for frame in frames[:STRAY_FRAMES]:
+        frame.append(stray)
+    return frames
+
+
+def test_the_leg_stray_joins_the_left_sideline_and_the_old_rule_would_tilt_it():
+    """Preconditions: same leaning, same rho, steep enough, and a real tilt to undo."""
+    stray = steep_stray(left_side(), STRAY_LEG_ANGLE_DEGREES)
+    assert stray.angle_degrees == pytest.approx(STRAY_LEG_ANGLE_DEGREES)
+    assert stray.rho == pytest.approx(left_side().rho)
+    assert (stray.angle_degrees < 0.0) == (left_side().angle_degrees < 0.0)
+    assert abs(stray.angle_degrees) >= DEFAULTS[CONFIG_KEY_MIN_SIDE_ANGLE]
+    old = furthest_pair([left_side(), stray])
+    assert abs(old.angle_degrees - left_side().angle_degrees) > OLD_RULE_TILT_DEGREES
+    assert 2 * STRAY_FRAMES < len(frames_of())
+
+
+def test_a_steep_stray_in_the_side_lines_group_does_not_tilt_it():
+    """The leg fragment shares the sideline's rho; the majority's angle holds."""
+    detection = detect(with_strays(steep_stray(left_side(), STRAY_LEG_ANGLE_DEGREES)))
+    line = detection.lines[CourtLine.LEFT_SIDELINE]
+    # It joined the group: its top end, projected onto the line, reaches
+    # higher than the drawn sideline does. Apart, it would change nothing.
+    assert min(line.start.y, line.end.y) < min(left_side().start.y, left_side().end.y)
+    assert line.angle_degrees == pytest.approx(left_side().angle_degrees, abs=1e-9)
+    assert side_column(line, FRAME.height / 2.0) == pytest.approx(
+        side_column(left_side(), FRAME.height / 2.0), abs=1e-9
+    )
+    assert detection.is_resolved
+
+
+def test_the_cross_stray_joins_the_far_baseline_and_the_old_rule_would_shift_it():
+    """Preconditions: within the merge tolerance, past one side line, a real shift."""
+    row = court_rows()[CourtLine.FAR_BASELINE]
+    stray = far_baseline_stray()
+    _, right = court_span(row)
+    assert STRAY_ROW_OFFSET_PIXELS < DEFAULTS[CONFIG_KEY_MERGE_TOLERANCE]
+    assert stray.end.x > right
+    assert stray.end.x < FRAME.width
+    old = furthest_pair([court_cross(row), stray])
+    assert abs(centre_row(old) - row) > OLD_RULE_SHIFT_PIXELS
+
+
+def test_stray_fragments_off_a_cross_line_do_not_move_its_row():
+    """Two strays 8 px below the far baseline, as on rotation_4, leave it where it is."""
+    row = court_rows()[CourtLine.FAR_BASELINE]
+    detection = detect(with_strays(far_baseline_stray()))
+    line = detection.lines[CourtLine.FAR_BASELINE]
+    # It joined the group: the line reaches past the right side line, as only
+    # the stray does. Apart, it would change nothing.
+    assert max(line.start.x, line.end.x) > court_span(row)[1]
+    assert centre_row(line) == pytest.approx(row, abs=1e-9)
+    assert line.start.y == pytest.approx(row, abs=1e-9)
+    assert line.end.y == pytest.approx(row, abs=1e-9)
+    assert detection.is_resolved
+
+
+def test_a_stray_reaching_past_the_others_lengthens_the_line_along_itself():
+    """The far end is the stray's end projected onto the line, not the stray's end."""
+    row = court_rows()[CourtLine.FAR_BASELINE]
+    stray = far_baseline_stray()
+    left, _ = court_span(row)
+    line = detect(with_strays(stray)).lines[CourtLine.FAR_BASELINE]
+    far_end = max((line.start, line.end), key=lambda point: point.x)
+    near_end = min((line.start, line.end), key=lambda point: point.x)
+    assert far_end.x == pytest.approx(stray.end.x)
+    assert far_end.y == pytest.approx(row, abs=1e-9)
+    assert near_end.x == pytest.approx(left)
+
+
+def test_a_collinear_fragment_past_a_side_lines_end_extends_it_to_that_end():
+    """A fragment further up the same sideline moves the top end there, and only that."""
+    top = Point(x=side_column(left_side(), 200.0), y=200.0)
+    extension = LineSegment(start=left_side().end, end=top)
+    frames = frames_of()
+    for frame in frames:
+        frame.append(extension)
+    line = detect(frames).lines[CourtLine.LEFT_SIDELINE]
+    assert_same_segment(line, LineSegment(start=left_side().start, end=top))
+
+
+def test_every_line_drawn_whole_in_every_frame_comes_back_as_drawn():
+    """With nothing stray, the median line is the drawn line, ends included."""
+    rows = court_rows()
+    detection = detect(frames_of())
+    drawn = {line: court_cross(row) for line, row in rows.items()}
+    drawn[CourtLine.LEFT_SIDELINE] = left_side()
+    drawn[CourtLine.RIGHT_SIDELINE] = right_side()
+    assert set(detection.lines) == set(drawn)
+    for line, segment in drawn.items():
+        assert_same_segment(detection.lines[line], segment)
+
+
 # -- rejection ----------------------------------------------------------------
 
 
@@ -866,7 +1037,7 @@ def test_a_fragment_leaning_the_other_way_does_not_change_the_side_line():
     frames = frames_of()
     for frame in frames[:2]:
         frame.append(stray)
-    assert detect(frames).lines[CourtLine.LEFT_SIDELINE] == left_side()
+    assert_same_segment(detect(frames).lines[CourtLine.LEFT_SIDELINE], left_side())
 
 
 def test_a_fragment_leaning_the_other_way_is_a_candidate_of_its_own():
@@ -1282,13 +1453,20 @@ def test_a_half_placing_a_line_elsewhere_refuses_the_labelling():
 # place a line from the whole before the labelling is refused. Each must move
 # only its own decision.
 #
-# The construction: the odd frames see the left sideline shifted sideways by a
-# few pixels, close enough in rho to merge with the even frames' copy. The
-# whole clip's line is then the segment joining the group's two furthest
-# endpoints (``_spanning_segment``'s documented rule), which leans between the
-# two copies; each half sees one copy. Every distance below is computed from
-# that construction, where the line crosses the frame's centre row, which is
+# The construction: three of the five even frames see the left sideline
+# shifted sideways by a few pixels, close enough in rho to merge with the other
+# frames' copy. ``_spanning_segment`` documents the line as the median of its
+# members' angles and offsets; the copies are parallel, so the median is
+# whichever copy holds the majority. The whole clip has seven unshifted copies
+# against three shifted, the odd half five against none, and the even half
+# three shifted against two: the whole and the odd half put the line where it
+# was drawn, the even half where it was moved. Every distance below follows
+# from that count, where the line crosses the frame's centre row, which is
 # where the stage says it compares.
+
+# Which frames of ``frames_of()``'s ten see the shifted copy: a majority of the
+# even half, a minority of the whole and none of the odd half.
+SHIFTED_FRAMES = (0, 2, 4)
 
 
 def centre_column(segment: LineSegment) -> float:
@@ -1297,7 +1475,12 @@ def centre_column(segment: LineSegment) -> float:
 
 
 def furthest_pair(segments: list[LineSegment]) -> LineSegment:
-    """The segment joining the two furthest endpoints of several segments."""
+    """The rule ``_spanning_segment`` used before 2026-12-14, for preconditions only.
+
+    The segment joining the two furthest endpoints. Each test about a stray
+    fragment checks that this rule *would* have moved the line, so the test
+    can tell the two rules apart.
+    """
     points = [p for segment in segments for p in (segment.start, segment.end)]
     best = max(
         ((a, b) for i, a in enumerate(points) for b in points[i + 1 :]),
@@ -1307,24 +1490,38 @@ def furthest_pair(segments: list[LineSegment]) -> LineSegment:
 
 
 def split_left_sideline(shift: float) -> list[list[LineSegment]]:
-    """Frames with the left sideline moved ``shift`` px sideways in the odd ones."""
+    """Frames with the left sideline moved ``shift`` px sideways in ``SHIFTED_FRAMES``."""
     frames = frames_of()
-    for frame in frames[1::2]:
+    for index in SHIFTED_FRAMES:
+        frame = frames[index]
         frame[frame.index(left_side())] = shifted(left_side(), shift)
     return frames
 
 
 def half_disagreements(shift: float) -> tuple[float, float, float, float]:
-    """Return (whole, even, odd) centre columns and the larger disagreement."""
-    whole = centre_column(furthest_pair([left_side(), shifted(left_side(), shift)]))
-    even = centre_column(left_side())
-    odd = centre_column(shifted(left_side(), shift))
+    """Return (whole, even, odd) centre columns and the larger disagreement.
+
+    Each is the column of the copy holding the majority of that sample.
+    """
+    drawn = centre_column(left_side())
+    moved = centre_column(shifted(left_side(), shift))
+    whole, even, odd = drawn, moved, drawn
     return whole, even, odd, max(abs(whole - even), abs(whole - odd))
 
 
 def rho_gap(shift: float) -> float:
     """How far apart in rho the two copies of the sideline are."""
     return abs(shifted(left_side(), shift).rho - left_side().rho)
+
+
+def test_the_shifted_copy_is_a_majority_of_the_even_half_only():
+    """Precondition for ``half_disagreements``: the counts the medians follow."""
+    count = len(frames_of())
+    even = range(0, count, 2)
+    odd = range(1, count, 2)
+    assert sum(index in SHIFTED_FRAMES for index in even) > len(even) / 2.0
+    assert not any(index in SHIFTED_FRAMES for index in odd)
+    assert len(SHIFTED_FRAMES) < count / 2.0
 
 
 # Shifted by this much, the even half disagrees with the whole by more than the
@@ -1481,42 +1678,66 @@ def test_the_shipped_tolerance_keeps_a_correct_split_and_refuses_a_wrong_one(
         assert f"frames put {CourtLine.LEFT_SIDELINE.value} at" in note
 
 
-# Shifted by this much, every centre column in the construction is a multiple
-# of 0.5, so the disagreement is exact in binary floating point whichever way
-# round the stage evaluates the line, and the rho gap (about 8.9 px) stays
-# under the 10 px merge tolerance.
-EXACT_SHIFT = 10.0
+# The boundary test needs the stage's arithmetic and the test's to agree to the
+# last bit, which a side line cannot give: its line is rebuilt through a cosine
+# and a sine of its median angle. A horizontal line's angle is exactly zero, so
+# its rebuilt row is its members' row with no rounding at all. The construction
+# is the side line's again, turned on its side: the centre line moved down by
+# this many pixels in ``SHIFTED_FRAMES``, a majority of the even half only. Small
+# enough that the moved line still fits the camera within the shipped 2.5 px.
+EXACT_ROW_SHIFT = 2.0
 
 
-def exact_disagreement(shift: float) -> Fraction:
-    """The worst half's disagreement, in exact arithmetic, by the same rules."""
-    row = Fraction(FRAME.height, 2)
-
-    def column(segment: LineSegment) -> Fraction:
-        x0, y0 = Fraction(segment.start.x), Fraction(segment.start.y)
-        x1, y1 = Fraction(segment.end.x), Fraction(segment.end.y)
-        return x0 + (x1 - x0) * (row - y0) / (y1 - y0)
-
-    moved = shifted(left_side(), shift)
-    whole = column(furthest_pair([left_side(), moved]))
-    return max(abs(whole - column(left_side())), abs(whole - column(moved)))
+def split_centre_line(shift: float) -> list[list[LineSegment]]:
+    """Frames with the centre line moved ``shift`` px down in ``SHIFTED_FRAMES``."""
+    row = court_rows()[CourtLine.CENTRE_LINE]
+    frames = frames_of()
+    for index in SHIFTED_FRAMES:
+        frame = frames[index]
+        frame[frame.index(court_cross(row))] = court_cross(row + shift)
+    return frames
 
 
-def test_the_exact_split_is_exactly_representable():
-    """Precondition: the float disagreement is the exact one, to the last bit."""
-    *_, worst = half_disagreements(EXACT_SHIFT)
-    assert Fraction(worst) == exact_disagreement(EXACT_SHIFT)
-    assert rho_gap(EXACT_SHIFT) < DEFAULTS[CONFIG_KEY_MERGE_TOLERANCE]
+def test_a_horizontal_line_comes_back_at_its_row_to_the_last_bit():
+    """Precondition: the whole's row is the drawn row, bit for bit."""
+    row = court_rows()[CourtLine.CENTRE_LINE]
+    detection = detect(
+        split_centre_line(EXACT_ROW_SHIFT),
+        **{CONFIG_KEY_MAX_DISAGREEMENT: 10.0 * EXACT_ROW_SHIFT},
+    )
+    line = detection.lines[CourtLine.CENTRE_LINE]
+    assert detection.is_resolved
+    assert line.start.y == row
+    assert line.end.y == row
+    assert EXACT_ROW_SHIFT < DEFAULTS[CONFIG_KEY_MERGE_TOLERANCE]
 
 
 def test_a_half_exactly_at_the_disagreement_tolerance_is_kept():
     """The tolerance is how far a half MAY be; only beyond it is refused."""
-    *_, worst = half_disagreements(EXACT_SHIFT)
+    row = court_rows()[CourtLine.CENTRE_LINE]
+    worst = abs(row - (row + EXACT_ROW_SHIFT))
     detection = detect(
-        split_left_sideline(EXACT_SHIFT), **{CONFIG_KEY_MAX_DISAGREEMENT: worst}
+        split_centre_line(EXACT_ROW_SHIFT), **{CONFIG_KEY_MAX_DISAGREEMENT: worst}
     )
     assert detection.is_resolved
     assert refusals(detection) == []
+
+
+def test_a_half_just_beyond_the_disagreement_tolerance_is_refused_naming_it():
+    """The other side of the same boundary, so the pair pins the comparison."""
+    row = court_rows()[CourtLine.CENTRE_LINE]
+    worst = abs(row - (row + EXACT_ROW_SHIFT))
+    detection = detect(
+        split_centre_line(EXACT_ROW_SHIFT),
+        **{CONFIG_KEY_MAX_DISAGREEMENT: math.nextafter(worst, 0.0)},
+    )
+    assert not detection.is_resolved
+    [note] = refusals(detection)
+    assert (
+        f"the even frames put {CourtLine.CENTRE_LINE.value} at "
+        f"{row + EXACT_ROW_SHIFT:.0f}px, not {row:.0f}px"
+    ) in note
+    assert "odd frames" not in note
 
 
 @pytest.mark.parametrize("value", [0.0, -1.0, 0])

@@ -613,3 +613,69 @@ def test_behind_the_far_baseline_follows_the_court_it_is_asked_of():
     position = Point(4.5, shorter.length + STEP)
     assert shorter.is_behind_baseline(position, FAR) is True
     assert CourtModel().is_behind_baseline(position, FAR) is False
+
+
+# -- distance behind the baseline (FR-29) -------------------------------------
+# Metres beyond a side's own baseline: positive behind it, negative on the court
+# side, zero on the line. DEPTH is an arbitrary distance, not a court dimension.
+
+DEPTH = 1.75
+
+
+@pytest.mark.parametrize("side", [NEAR, FAR])
+def test_a_position_on_the_baseline_is_zero_metres_behind_it(court, side):
+    on_line = 0.0 if side is NEAR else court.length
+    assert court.distance_behind_baseline(Point(court.width / 2, on_line), side) == 0.0
+
+
+def test_distance_behind_the_near_baseline_grows_towards_the_camera(court):
+    assert court.distance_behind_baseline(Point(court.width / 2, -DEPTH), NEAR) == pytest.approx(DEPTH)
+
+
+def test_distance_behind_the_far_baseline_grows_away_from_the_camera(court):
+    position = Point(court.width / 2, court.length + DEPTH)
+    assert court.distance_behind_baseline(position, FAR) == pytest.approx(DEPTH)
+
+
+@pytest.mark.parametrize("side", [NEAR, FAR])
+def test_a_position_on_the_court_side_is_a_negative_distance_behind(court, side):
+    inside = DEPTH if side is NEAR else court.length - DEPTH
+    assert court.distance_behind_baseline(Point(court.width / 2, inside), side) == pytest.approx(-DEPTH)
+
+
+def test_behind_one_baseline_is_a_whole_court_in_front_of_the_other(court):
+    """Each side is measured from its own baseline, never from the other's."""
+    behind_near = Point(court.width / 2, -DEPTH)
+    behind_far = Point(court.width / 2, court.length + DEPTH)
+    assert court.distance_behind_baseline(behind_near, FAR) == pytest.approx(-(court.length + DEPTH))
+    assert court.distance_behind_baseline(behind_far, NEAR) == pytest.approx(-(court.length + DEPTH))
+
+
+@pytest.mark.parametrize("side", [NEAR, FAR])
+def test_the_net_is_half_a_court_in_front_of_either_baseline(court, side):
+    net = Point(court.width / 2, court.net_y)
+    assert court.distance_behind_baseline(net, side) == pytest.approx(-court.half_length)
+
+
+def test_distance_behind_the_baseline_ignores_x(court):
+    """A server may stand wide of the sidelines; only depth matters."""
+    for x in (-1.0, court.width / 2, court.width + 1.0):
+        assert court.distance_behind_baseline(Point(x, court.length + DEPTH), FAR) == pytest.approx(DEPTH)
+
+
+@pytest.mark.parametrize("side", [NEAR, FAR])
+@pytest.mark.parametrize("offset", [-DEPTH, -0.01, 0.0, 0.01, DEPTH])
+def test_distance_behind_agrees_in_sign_with_is_behind_baseline(court, side, offset):
+    y = -offset if side is NEAR else court.length + offset
+    position = Point(court.width / 2, y)
+    assert court.is_behind_baseline(position, side) is (court.distance_behind_baseline(position, side) > 0)
+
+
+def test_distance_behind_the_far_baseline_follows_the_court_it_is_asked_of():
+    """The far baseline is ``length``, not a number of metres."""
+    shorter = CourtModel(half_length=6.0)
+    position = Point(4.5, shorter.length + DEPTH)
+    assert shorter.distance_behind_baseline(position, FAR) == pytest.approx(DEPTH)
+    assert CourtModel().distance_behind_baseline(position, FAR) == pytest.approx(
+        shorter.length + DEPTH - CourtModel().length
+    )

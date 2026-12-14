@@ -25,10 +25,23 @@ A track wears a team's colour when its own colour lies within
 are 49.4 apart, every long near-side track reads within 24 of the near colour,
 and 25 is the radius at which no colour can be in reach of both.
 
+Past a team's colour is that team
+---------------------------------
+A track out of reach of both team colours whose colour lies past one of them,
+on the side away from the other, and within ``teams.max_colour_distance`` of the
+line through the two, wears that team's jersey, only more saturated: it is
+further from the other team than that team's own colour is. Decided by the
+developer 2026-12-14 for rally_0011, where the near team's tracks spread along
+a* from 12 to 62 and #24 reads (62, 13): 26 from the near colour (36, 12), 69
+from the far (-5, 31), and 11.8 off the line. On rally_0001 and rally_0011 no
+other track lies past either colour; blends, officials and the libero all lie
+between them. The side check applies as for any team colour.
+
 Three ways to fit neither team
 ------------------------------
-A track whose colour is within reach of neither team colour is one of three
-things, and they are told apart by where its colour lies:
+A track whose colour is within reach of neither team colour, and does not lie
+past one of them (above), is one of three things, told apart by where its
+colour lies:
 
 - **A blend**: within ``teams.max_colour_distance`` of the line *between* the
   two team colours. Torso crops read through an opposing body at the net mix the
@@ -140,6 +153,7 @@ class Reason(enum.Enum):
     """Why a track was given its team, or none."""
 
     TEAM_COLOUR = "team colour"
+    PAST_TEAM_COLOUR = "past a team colour, away from the other"
     LIBERO_COLOUR = "libero colour"
     BLEND = "blend of both team colours"
     SIDE_CONFLICT = "team colour on the other team's side"
@@ -356,13 +370,20 @@ class TeamSeparator:
         """Give a track the team whose colour it wears, or say why it has none."""
         to_near = math.dist(entry.colour, near)
         to_far = math.dist(entry.colour, far)
-        if min(to_near, to_far) <= self._max_colour and to_near != to_far:
+        within = min(to_near, to_far) <= self._max_colour and to_near != to_far
+        along = _along(entry.colour, far, near)
+        # Past an end is always nearer that end's team: it lies beyond the
+        # midpoint. So the nearer team is the one it lies past.
+        past = (along > 1.0 or along < 0.0) and (
+            _distance_to_line(entry.colour, far, near) <= self._max_colour
+        )
+        if within or past:
             team = CourtSide.NEAR if to_near < to_far else CourtSide.FAR
             if entry.side is not None and entry.side is not team:
                 entry.reason = Reason.SIDE_CONFLICT
                 return
             entry.team = team
-            entry.reason = Reason.TEAM_COLOUR
+            entry.reason = Reason.TEAM_COLOUR if within else Reason.PAST_TEAM_COLOUR
         elif _distance_to_segment(entry.colour, near, far) <= self._max_colour:
             entry.reason = Reason.BLEND
         else:
@@ -493,6 +514,12 @@ class TeamSeparator:
         else:
             ids = [verdict.track_id for verdict in verdicts if verdict.is_libero]
             notes.append(f"libero colour {_format(libero)} on tracks {ids}")
+        if counts[Reason.PAST_TEAM_COLOUR]:
+            ids = [v.track_id for v in verdicts if v.reason is Reason.PAST_TEAM_COLOUR]
+            notes.append(
+                f"tracks {ids} wear a colour past their team's, away from the other "
+                f"team, out of reach of both: a more saturated jersey, given that team"
+            )
         if counts[Reason.BLEND]:
             notes.append(
                 f"{counts[Reason.BLEND]} tracks read as a blend of both team colours, "
@@ -577,6 +604,27 @@ def _median(colours: Sequence[tuple[float, ...]]) -> tuple[float, ...]:
     return tuple(
         float(median(colour[axis] for colour in colours)) for axis in range(len(colours[0]))
     )
+
+
+def _along(point: Sequence[float], start: Sequence[float], end: Sequence[float]) -> float:
+    """Return where a colour projects onto the line from ``start`` to ``end``.
+
+    0 at ``start``, 1 at ``end``; below 0 or above 1 lies past that end.
+    """
+    direction = [b - a for a, b in zip(start, end)]
+    length_squared = sum(component * component for component in direction)
+    if length_squared == 0.0:
+        return 0.0
+    return sum((p - a) * d for p, a, d in zip(point, start, direction)) / length_squared
+
+
+def _distance_to_line(
+    point: Sequence[float], start: Sequence[float], end: Sequence[float]
+) -> float:
+    """Return the distance from a colour to the infinite line through two others."""
+    along = _along(point, start, end)
+    direction = [b - a for a, b in zip(start, end)]
+    return math.dist(point, [a + along * d for a, d in zip(start, direction)])
 
 
 def _distance_to_segment(

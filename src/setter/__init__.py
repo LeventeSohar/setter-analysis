@@ -1,9 +1,8 @@
-"""setter identification and roles for the analysed side (FR-10)"""
+"""setter identification for the analysed side, from movement after the serve (FR-10)"""
 
 from src.setter.identifier import (
     Candidate,
     ConfigLike,
-    Route,
     SetterError,
     SetterIdentifier,
     SetterResult,
@@ -13,7 +12,6 @@ from src.setter.identifier import (
 __all__ = [
     "Candidate",
     "ConfigLike",
-    "Route",
     "SetterError",
     "SetterIdentifier",
     "SetterResult",

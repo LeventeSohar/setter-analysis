@@ -5,10 +5,11 @@ The only module in ``src/setter`` that imports the config loader. ``main`` lives
 here rather than in ``__main__.py`` so the tests can call it with an argv list
 instead of a subprocess (NFR-R1).
 
-The input is a dataset file whose analysed players carry FR-9's slots:
-``python -m src.rotation dataset.json --write slotted.json`` writes one.
-``--write`` writes it back with the roles in ``players[].role``, after which
-``Dataset.rotation()`` answers.
+The input is a dataset file whose players carry FR-8's teams and libero and
+whose ``serveContact`` FR-29 has set: ``python -m src.serve dataset.json --write
+served.json`` writes one. ``--write`` writes it back with the setter's role
+(and UNKNOWN for the rest of the analysed side) in ``players[].role``. No
+rotation is derived: since the 2025 rule change receivers carry no slots.
 
 Exit codes follow the other stages: 0 when the setter was named, 2 when the file
 was read and it could not be, 1 when the file or the config would not load or
@@ -36,17 +37,12 @@ def describe(result: SetterResult) -> dict[str, Any]:
         "side": None if result.side is None else result.side.value,
         "isResolved": result.is_resolved,
         "setterTrack": result.setter_track,
-        "setterSlot": result.setter_slot,
-        "rotation": result.rotation,
-        "route": None if result.route is None else result.route.value,
         "window": None if result.window is None else list(result.window),
         "candidates": [
             {
-                "slot": candidate.slot,
-                "trackIds": list(candidate.track_ids),
-                "isDisputed": candidate.is_disputed,
-                "start": candidate.start,
-                "fall": candidate.fall,
+                "trackId": candidate.track_id,
+                "distance": candidate.distance,
+                "seen": candidate.seen,
             }
             for candidate in result.candidates
         ],
@@ -60,9 +56,9 @@ def build_parser() -> argparse.ArgumentParser:
     """Return the argument parser, kept separate so a test can inspect it."""
     parser = argparse.ArgumentParser(
         prog="python -m src.setter",
-        description="Name the setter and the roles of the analysed side of one clip.",
+        description="Name the setter of the analysed side of one clip.",
     )
-    parser.add_argument("dataset", type=Path, help="dataset JSON file with slots to read")
+    parser.add_argument("dataset", type=Path, help="dataset JSON file with teams and serve contact")
     parser.add_argument("--config", type=Path, default=None)
     parser.add_argument(
         "--output", type=Path, default=None, help="also write the summary to this file"

@@ -13,6 +13,12 @@ then point this at it.
 Exit codes follow FR-1, FR-4 and FR-6/7: 0 when people were found on the court,
 2 when the frames were read and nobody was, 1 when a file or the config would
 not load. Footage with nobody on the court is a finding, not a crash.
+
+With ``--ball`` it runs FR-3 instead: the frames are consecutive frames of the
+dataset's clip, the first of them ``--first-index``, and the ball's path is
+found through them. The dataset needs no calibration, since the ball stays in
+image pixels; ``--write`` writes it back with ``frames[].ballPosition`` set.
+Exit 0 when the ball was placed in any frame, 2 when it was placed in none.
 """
 
 from __future__ import annotations
@@ -23,6 +29,7 @@ import sys
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
+from src.detect.ball import BallError, BallResult, BallTracker, apply_ball
 from src.detect.detector import DetectError, DetectionResult, PlayerDetector
 
 EXIT_FOUND = 0
@@ -49,6 +56,26 @@ def describe(result: DetectionResult) -> dict[str, Any]:
     }
 
 
+def describe_ball(result: BallResult) -> dict[str, Any]:
+    """Return a summary of a ball run. camelCase keys, as the schema uses."""
+    return {
+        "frameCount": result.frame_count,
+        "candidates": result.candidate_count,
+        "coverage": result.coverage,
+        "droppedTracks": result.dropped_tracks,
+        "tracks": [
+            {
+                "trackId": track.track_id,
+                "firstFrame": track.first_frame,
+                "lastFrame": track.last_frame,
+                "points": len(track.points),
+            }
+            for track in result.tracks
+        ],
+        "notes": list(result.notes),
+    }
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Return the argument parser, kept separate so a test can inspect it."""
     parser = argparse.ArgumentParser(
@@ -68,6 +95,23 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="YOLO weight file; the seam's default is used when omitted",
     )
+    parser.add_argument(
+        "--ball",
+        action="store_true",
+        help="find the ball's path instead (FR-3); the frames are consecutive",
+    )
+    parser.add_argument(
+        "--first-index",
+        type=int,
+        default=0,
+        help="with --ball: the clip frame index of the first frame given",
+    )
+    parser.add_argument(
+        "--write",
+        type=Path,
+        default=None,
+        help="with --ball: write the dataset back with frames[].ballPosition set",
+    )
     return parser
 
 
@@ -83,6 +127,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except (DatasetError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_FAILED
+
+    if arguments.ball:
+        return _run_ball(arguments, dataset)
 
     if dataset.calibration is None:
         print(
@@ -132,3 +179,56 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     print(json.dumps(describe(result), indent=2))
     return EXIT_FOUND if result.detections else EXIT_EMPTY
+
+
+def _run_ball(arguments: argparse.Namespace, dataset: Any) -> int:
+    """Run FR-3 over the frames given and report; the --ball half of ``main``."""
+    from src.config.loader import DEFAULT_CONFIG_PATH, ConfigError, load_config
+    from src.dataset.io import write_dataset
+
+    path = DEFAULT_CONFIG_PATH if arguments.config is None else arguments.config
+    try:
+        tracker = BallTracker(load_config(path))
+    except (ConfigError, BallError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return EXIT_FAILED
+
+    indices = [arguments.first_index + offset for offset in range(len(arguments.frames))]
+    times = {frame.index: frame.timestamp for frame in dataset.frames}
+    missing = [index for index in indices if index not in times]
+    if missing:
+        print(
+            f"error: frames {missing[:5]} are not frames of the dataset's clip; "
+            f"check --first-index",
+            file=sys.stderr,
+        )
+        return EXIT_FAILED
+
+    try:
+        from src.detect.images import FrameError, load_frames
+        from src.detect.yolo import YoloDetector
+    except ModuleNotFoundError as error:
+        print(f"error: finding the ball needs {error.name}, which is not installed", file=sys.stderr)
+        return EXIT_FAILED
+
+    try:
+        images = load_frames(arguments.frames)
+    except FrameError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return EXIT_FAILED
+
+    options: dict[str, Any] = {"confidence": tracker.min_confidence}
+    if arguments.weights is not None:
+        options["weights"] = arguments.weights
+    try:
+        result = tracker.detect(
+            images, {index: times[index] for index in indices}, indices, YoloDetector(**options)
+        )
+    except BallError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return EXIT_FAILED
+
+    print(json.dumps(describe_ball(result), indent=2))
+    if arguments.write is not None:
+        write_dataset(apply_ball(dataset, result), arguments.write)
+    return EXIT_FOUND if result.positions else EXIT_EMPTY

@@ -428,3 +428,160 @@ def test_describe_reports_the_serve_contact() -> None:
     assert describe(dataset)["serveContact"] is None
     dataset.serve_contact = 1
     assert describe(dataset)["serveContact"] == 1
+
+
+# -- schema 0.4.0 -------------------------------------------------------------
+# Two optional additions: Dataset.set_contact (JSON setContact, a frame index or
+# null) and Dataset.setter_touched (JSON setterTouched, true, false or null).
+# Backward compatible, so 0.2.0 and 0.3.0 must still read, with both absent.
+
+CURRENT_VERSION = "0.4.0"
+"""Named, not read from SCHEMA_VERSION: the test is that the bump happened."""
+
+READ_VERSIONS = ("0.2.0", "0.3.0", "0.4.0")
+"""Every version 0.4.0 claims to read."""
+
+OLDER_VERSIONS = ("0.2.0", "0.3.0")
+
+
+def as_older_version(dataset: Dataset, version: str) -> dict:
+    """The dataset as a writer of ``version`` put it on disk: no set fields."""
+    payload = dataset.to_dict()
+    payload["schemaVersion"] = version
+    del payload["setContact"]
+    del payload["setterTouched"]
+    if version == PREVIOUS_VERSION:
+        del payload["serveContact"]
+    return payload
+
+
+def test_the_current_schema_version_is_0_4_0() -> None:
+    assert SCHEMA_VERSION == CURRENT_VERSION
+
+
+def test_exactly_the_three_read_versions_are_supported() -> None:
+    assert SUPPORTED_SCHEMA_VERSIONS == frozenset(READ_VERSIONS)
+
+
+def test_the_version_error_lists_all_three_supported_versions() -> None:
+    message = str(UnsupportedSchemaVersionError("9.9.9"))
+    for version in READ_VERSIONS:
+        assert version in message
+
+
+@pytest.mark.parametrize("version", OLDER_VERSIONS)
+def test_an_older_file_reads_with_no_set_contact_and_no_verdict(
+    tmp_path: Path, version: str
+) -> None:
+    path = write_payload(tmp_path / "old.json", as_older_version(build_dataset(), version))
+    restored = read_dataset(path)
+    assert restored.set_contact is None
+    assert restored.setter_touched is None
+    assert restored.schema_version == version
+
+
+@pytest.mark.parametrize("version", OLDER_VERSIONS)
+def test_an_older_file_written_back_is_a_0_4_0_file_with_both_keys(
+    tmp_path: Path, version: str
+) -> None:
+    path = write_payload(tmp_path / "old.json", as_older_version(build_dataset(), version))
+    raw = json.loads(
+        write_dataset(read_dataset(path), tmp_path / "new.json").read_text(encoding="utf-8")
+    )
+    assert raw["schemaVersion"] == CURRENT_VERSION
+    assert raw["setContact"] is None
+    assert raw["setterTouched"] is None
+
+
+@pytest.mark.parametrize("slot", range(1, 7))
+def test_a_committed_fixture_file_reads_as_0_3_0_without_the_set_keys(
+    tmp_path: Path, slot: int
+) -> None:
+    source = FIXTURE_DATA / f"serve_receive_5_1_setter_slot_{slot}.json"
+    payload = json.loads(source.read_text(encoding="utf-8"))
+    payload["schemaVersion"] = "0.3.0"
+    payload.pop("setContact", None)
+    payload.pop("setterTouched", None)
+    restored = read_dataset(write_payload(tmp_path / "old.json", payload))
+    assert restored.set_contact is None
+    assert restored.setter_touched is None
+    assert restored.observations
+
+
+def test_a_new_dataset_has_no_set_contact_and_no_verdict_until_the_stage_runs() -> None:
+    dataset = build_dataset()
+    assert dataset.set_contact is None
+    assert dataset.setter_touched is None
+
+
+@pytest.mark.parametrize(
+    "contact, touched",
+    [(1, True), (None, False), (None, None)],
+    ids=["touched", "not-touched", "not-run"],
+)
+def test_set_contact_and_setter_touched_survive_the_round_trip(
+    tmp_path: Path, contact, touched
+) -> None:
+    dataset = build_dataset()
+    dataset.set_contact = contact
+    dataset.setter_touched = touched
+    restored = read_dataset(write_dataset(dataset, tmp_path / "clip.json"))
+    assert restored.set_contact == contact
+    assert restored.setter_touched is touched
+    assert restored == dataset
+
+
+def test_the_set_fields_are_written_in_camel_case(tmp_path: Path) -> None:
+    dataset = build_dataset()
+    dataset.set_contact = 1
+    dataset.setter_touched = True
+    raw = json.loads(write_dataset(dataset, tmp_path / "clip.json").read_text(encoding="utf-8"))
+    assert raw["setContact"] == 1
+    assert raw["setterTouched"] is True
+    assert "set_contact" not in raw
+    assert "setter_touched" not in raw
+
+
+def test_unset_set_fields_are_written_as_null_not_left_out(tmp_path: Path) -> None:
+    raw = json.loads(write_dataset(build_dataset(), tmp_path / "clip.json").read_text(encoding="utf-8"))
+    assert "setContact" in raw and raw["setContact"] is None
+    assert "setterTouched" in raw and raw["setterTouched"] is None
+
+
+def test_false_is_kept_apart_from_null(tmp_path: Path) -> None:
+    """``False`` means checked and not his; ``None`` means not run. Neither may become the other."""
+    dataset = build_dataset()
+    dataset.setter_touched = False
+    raw = json.loads(write_dataset(dataset, tmp_path / "clip.json").read_text(encoding="utf-8"))
+    assert raw["setterTouched"] is False
+    assert read_dataset(tmp_path / "clip.json").setter_touched is False
+
+
+@pytest.mark.parametrize("bad", ["false", "true", "", 0, 1, 0.0], ids=repr)
+def test_setter_touched_that_is_not_a_json_boolean_is_malformed(
+    tmp_path: Path, bad: object
+) -> None:
+    """``bool("false")`` is True, so a string read as a flag would flip the verdict."""
+    payload = build_dataset().to_dict()
+    payload["setterTouched"] = bad
+    path = write_payload(tmp_path / "clip.json", payload)
+    with pytest.raises(MalformedDatasetError, match="setterTouched must be true, false or null"):
+        read_dataset(path)
+
+
+def test_describe_reports_the_set_contact_and_the_verdict() -> None:
+    dataset = build_dataset()
+    summary = describe(dataset)
+    assert summary["setContact"] is None
+    assert summary["setterTouched"] is None
+    dataset.set_contact = 1
+    dataset.setter_touched = True
+    summary = describe(dataset)
+    assert summary["setContact"] == 1
+    assert summary["setterTouched"] is True
+
+
+def test_describe_reports_false_as_false() -> None:
+    dataset = build_dataset()
+    dataset.setter_touched = False
+    assert describe(dataset)["setterTouched"] is False

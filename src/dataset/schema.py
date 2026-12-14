@@ -8,6 +8,23 @@ other, so this file is the entire contract between them.
 Naming: Python attributes are ``snake_case`` and JSON keys are ``camelCase``.
 The conversion happens in ``to_dict`` and ``from_dict`` and nowhere else.
 
+SCHEMA 0.4.0, bumped 2026-12-14
+-------------------------------
+Two optional additions, approved by the developer, so 0.2.0 and 0.3.0 files
+read unchanged:
+
+- ``Dataset.set_contact``: the frame index of the setter's contact, as FR-30
+  reads it off FR-3's ball path. ``None`` when FR-30 has not run, could not
+  decide, or found that the setter did not touch the ball.
+- ``Dataset.setter_touched``: whether the setter touched the second ball.
+  ``True`` with a ``set_contact``; ``False`` when every touch was checked
+  against a visible setter and none was his; ``None`` when FR-30 has not run
+  or could not decide. Without it a null ``set_contact`` could not tell "no
+  setter contact" from "not run".
+
+``frames[].ballPosition`` is the ball's centre in image pixels (FR-3),
+documented in 0.3.0 before anything wrote it; unchanged here.
+
 SCHEMA 0.3.0, bumped 2026-12-12
 -------------------------------
 Two additions, both optional, so every 0.2.0 file reads unchanged and 0.2.0
@@ -65,10 +82,10 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Optional
 
-SCHEMA_VERSION = "0.3.0"
+SCHEMA_VERSION = "0.4.0"
 """Version written into every dataset file produced by this code"""
 
-SUPPORTED_SCHEMA_VERSIONS = frozenset({"0.2.0", "0.3.0"})
+SUPPORTED_SCHEMA_VERSIONS = frozenset({"0.2.0", "0.3.0", "0.4.0"})
 """Versions this reader can genuinely parse. Adding one is always deliberate."""
 
 
@@ -316,8 +333,11 @@ class Calibration:
 class Frame:
     """One sampled frame of the clip.
 
-    ``ball_position`` is ``None`` when no ball was detected in this frame, which
-    is expected on a meaningful share of frames and is not an error.
+    ``ball_position`` is the centre of the ball's box in **image pixels**, not
+    court metres: the ball is in the air, off the plane the calibration maps
+    (FR-3; documented in 0.3.0 on 2026-12-14, before anything wrote the field).
+    ``None`` when no ball was placed in this frame, which is expected on a
+    meaningful share of frames and is not an error.
     """
 
     index: int
@@ -454,6 +474,8 @@ class Dataset:
     players: list[Player] = field(default_factory=list)
     teams: list[Team] = field(default_factory=list)
     serve_contact: Optional[int] = None
+    set_contact: Optional[int] = None
+    setter_touched: Optional[bool] = None
     schema_version: str = SCHEMA_VERSION
 
     def to_dict(self) -> dict[str, Any]:
@@ -471,6 +493,8 @@ class Dataset:
             "players": [player.to_dict() for player in self.players],
             "teams": [team.to_dict() for team in self.teams],
             "serveContact": self.serve_contact,
+            "setContact": self.set_contact,
+            "setterTouched": self.setter_touched,
         }
 
     @classmethod
@@ -498,6 +522,10 @@ class Dataset:
             serve_contact=(
                 None if data.get("serveContact") is None else int(data["serveContact"])
             ),
+            set_contact=(
+                None if data.get("setContact") is None else int(data["setContact"])
+            ),
+            setter_touched=_optional_bool(data.get("setterTouched"), "setterTouched"),
         )
 
     def analysed_team(self) -> Optional[Team]:
@@ -541,3 +569,13 @@ class Dataset:
         return {
             player.slot: player for player in self.players if player.slot is not None
         }
+
+
+def _optional_bool(value: Any, key: str) -> Optional[bool]:
+    """Return a JSON true, false or null as a bool or None; anything else is malformed.
+
+    ``bool("false")`` is True, so a string must never be read as a flag.
+    """
+    if value is None or isinstance(value, bool):
+        return value
+    raise ValueError(f"{key} must be true, false or null, got {value!r}")

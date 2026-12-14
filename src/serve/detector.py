@@ -39,15 +39,26 @@ tie): the box top is the
 raised hand, and it is highest when it strikes. On rally_0001 the feet are
 highest at frame 124 and the hand at 130, which is the contact seen by eye.
 
+Which jump is the serve
+-----------------------
+A server's routine has jumps of its own: he hops and bounces the ball well
+behind the baseline, then steps up and serves from just behind it. On five clips
+the serve took off 0.2-1.3 m behind the baseline and every other jump 2.7-5.3 m
+behind. So a jump is a serve candidate only when it takes off within
+``serve.max_take_off_metres`` of the baseline. Candidates are grouped in time —
+one that starts within ``serve.max_jump_gap_seconds`` of the last one's end joins
+its group — and the serve is the last jump of the first group: a run-up hop
+comes just before the serve (0.17 s on rotation_5), while the far team plays
+again only well after it (1.8 s or more), so a later group is the rally.
+
 What it reports
 ---------------
-Exactly one jump from behind the baseline resolves. None reports unresolved:
-a standing float serve has no jump and is not handled, by decision; and a server
-FR-2 dropped or FR-5 lost looks the same. More than one also reports
-unresolved, naming them, rather than guessing which was the serve.
+No candidate reports unresolved: a standing float serve has no jump and is not
+handled, by decision; and a server FR-2 dropped or FR-5 lost looks the same.
 
-Confidence is how far the highest rise cleared the threshold, as a fraction of
-the threshold, capped at 1.
+Confidence is how far the chosen jump's highest rise cleared the threshold, as
+a fraction of the threshold, capped at 1. Every jump found is listed in the
+result, those set aside included, so the choice can be inspected.
 
 Stages report; only wiring raises. A dataset with no analysed team raises
 ``ServeError``.
@@ -65,6 +76,8 @@ from src.dataset.schema import CourtSide, Dataset, PlayerObservation, Point
 
 CONFIG_KEY_MIN_JUMP = "serve.min_jump_box_heights"
 CONFIG_KEY_STANDING_WINDOW = "serve.standing_window_seconds"
+CONFIG_KEY_MAX_TAKE_OFF = "serve.max_take_off_metres"
+CONFIG_KEY_MAX_JUMP_GAP = "serve.max_jump_gap_seconds"
 
 
 class ServeError(Exception):
@@ -118,6 +131,8 @@ class ServeDetector:
         self._court = CourtModel() if court is None else court
         self._min_jump = _read_number(config, CONFIG_KEY_MIN_JUMP)
         self._standing_window = _read_number(config, CONFIG_KEY_STANDING_WINDOW)
+        self._max_take_off = _read_number(config, CONFIG_KEY_MAX_TAKE_OFF)
+        self._max_jump_gap = _read_number(config, CONFIG_KEY_MAX_JUMP_GAP)
 
     @property
     def court(self) -> CourtModel:
@@ -146,39 +161,64 @@ class ServeDetector:
             ]
             jumps.extend(self._jumps(player.track_id, observations, times, serving))
         jumps.sort(key=lambda jump: (jump.first, jump.track_id))
+        near = [
+            jump
+            for jump in jumps
+            if self._court.distance_behind_baseline(jump.take_off, serving) <= self._max_take_off
+        ]
+        far = [jump for jump in jumps if jump not in near]
+        aside = (
+            [
+                f"{len(far)} jump(s) took off more than {self._max_take_off:g} m behind "
+                f"the baseline, the server's routine rather than a serve: "
+                + "; ".join(_describe(jump) for jump in far)
+            ]
+            if far
+            else []
+        )
 
-        if not jumps:
+        if not near:
             return ServeResult(
                 serving_side=serving,
                 is_resolved=False,
                 confidence=0.0,
                 notes=(
                     f"no {serving.value} track jumps more than {self._min_jump:g} "
-                    f"box heights from behind its baseline: a standing serve, or a "
-                    f"server that was not detected or tracked",
-                ),
-            )
-        if len(jumps) > 1:
-            return ServeResult(
-                serving_side=serving,
-                is_resolved=False,
-                confidence=0.0,
-                notes=(
-                    f"{len(jumps)} jumps from behind the {serving.value} baseline: "
-                    + "; ".join(_describe(jump) for jump in jumps),
+                    f"box heights taking off within {self._max_take_off:g} m behind "
+                    f"its baseline: a standing serve, or a server that was not "
+                    f"detected or tracked",
+                    *aside,
                 ),
                 jumps=tuple(jumps),
             )
 
-        jump = jumps[0]
+        group = [near[0]]
+        for jump in near[1:]:
+            if times[jump.first] - times[group[-1].last] > self._max_jump_gap:
+                break
+            group.append(jump)
+        jump = group[-1]
+        before = group[:-1]
+        later = near[len(group):]
+        if before:
+            aside.append(
+                f"{len(before)} jump(s) just before it, within {self._max_jump_gap:g} s, "
+                f"taken as the run-up: " + "; ".join(_describe(j) for j in before)
+            )
+        if later:
+            aside.append(
+                f"{len(later)} later jump(s) from behind the baseline, after a gap of "
+                f"more than {self._max_jump_gap:g} s, taken as the rally: "
+                + "; ".join(_describe(j) for j in later)
+            )
         return ServeResult(
             serving_side=serving,
             is_resolved=True,
             confidence=_clip(jump.peak_rise / self._min_jump - 1.0),
-            notes=(_describe(jump),),
+            notes=(_describe(jump), *aside),
             contact_frame=jump.contact,
             server_track=jump.track_id,
-            jumps=(jump,),
+            jumps=tuple(jumps),
         )
 
     # -- Internals ------------------------------------------------------------

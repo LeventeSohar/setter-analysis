@@ -1,70 +1,55 @@
 src/setter — SetterIdentifier (FR-10)
 
-Names the analysed team's setter and derives all six roles. Section 13's stages E and F. Added 2026-12-12. The rotation is the setter's slot, so once the roles are written Dataset.rotation() answers; nothing stores it.
+Names the analysed team's setter from where he goes after the serve. Added 2026-12-12 as section 13's stages E and F; rebuilt 2026-12-14 on movement alone.
 
-Stage E: the libero narrows it to two, movement picks one
+Why movement alone
 
-The libero replaces the back-row middle, so its slot leaves two possible rotations, three slots apart: one with a front-row setter and one with a back-row setter (CourtModel.candidate_rotations_for_libero_slot). An arrangement cannot tell them apart, so movement does.
+Until 2025 the receiving team had to stand in rotation order at the serve, so FR-9 slotted the receivers by the overlap rule and the libero's slot narrowed the setter to two candidates. The FIVB rule changed: the receiving team can no longer commit a positional fault. On rally_0011 (VNL 2026) the back-row setter, #11, stands at the net at the serve, nearer it than every front-row player. Slots read from receivers no longer mean anything, so this stage reads none (decided by the developer 2026-12-14).
 
-A candidate's distance to the setting zone (CourtModel.setting_zone_centre) is taken from two per-axis median positions, before and after, and its fall is the first minus the second. With serveContact in the dataset (FR-29), before is the formation — every observation from the first frame holding every slotted and disputed track up to contact — and after is the setter.convergence_window_seconds past contact, which is when a back-row setter runs. Without it the window runs from the formation's first frame and each candidate's observations in it are split into halves, as first built; on rally_0001 that window ended 1.3 s before the serve.
+How
 
-A candidate not seen after contact has no fall; the falls are then not compared and only the setting position can decide. That was blind to one case — a back-row setter whose run FR-5 gave a new id while a front-row player stands at the setting position — so the setting position is vetoed by any analysed-side track, whatever its id, that starts behind the attack line after contact and closes on the net by more than setter.min_runner_close_metres. The named track and the libero are exempt. It vetoes and never names. On rally_0001 the largest such close is 0.22 m (#17); on the fixture's slot-5 state with the setter's run moved to a new id it fires, where without it the slot-2 decoy was named.
+After serve contact (serveContact, FR-29) the setter goes to the setting zone (CourtModel.setting_zone_centre) and stays near it until he sets. Every analysed-side track except the libero's that is seen in at least setter.min_seen_fraction of the frames in the setter.convergence_window_seconds after contact is a candidate. Candidates are ranked by their median distance to the setting zone over that window, which a jump or a bad frame cannot move. The first is the setter when it leads its nearest rival by setter.ambiguity_margin.
 
-Why towards the zone, not the net: a front-row setter slides along the net to the setting position, which net distance cannot see (fixture state 3: 1.72 m towards the zone, -0.11 m towards the net). A setter chasing an off-target pass moves away from the zone instead — #11 on rally_0001 does — and the setting position names him.
+A rival must be seen in at least one frame of the window together with the first (added 2026-12-14). FR-5 splits one player into tracks one after another: on rotation_3 #11 is track 13 until frame 165 and track 18 from 166, both near the zone, and ranked as rivals they made the lead 0.19 m. Two tracks that never share a frame may be one player; two that do are two. Candidates skipped this way are named in the note and given UNKNOWN; with no rival at all the result is unresolved.
 
-1. A candidate whose fall beats the other's by setter.ambiguity_margin is the setter. Ranked by how far it travelled, never by where it ends: on the serve-receive fixture ranking by arrival picks the player already standing at the setting position in five of six states.
-2. Otherwise, if exactly one candidate starts within setter.setting_zone_radius of the zone, it is the setter: nothing converging means the setter was already there.
-3. Otherwise unresolved, both candidates named.
+Unresolved, naming every candidate, without a serve contact, when the contact frame is not in the clip, with fewer than two candidates, with no candidate sharing a frame with the first, or when the lead is under the margin.
 
-Why not convergence over all six
+Confidence is how far the lead cleared the margin, as a fraction of it, capped at 1.
 
-Section 13 planned convergence as a second, independent route ranking all six players, with disagreement reporting unresolved. Measured on rally_0001, the player whose distance falls most is #17, an outside hitter moving up to attack, so that route would have overruled a correct answer. Convergence only decides between the libero's two candidates, and a clip with no libero in a slot reports unresolved rather than falling back to it.
+Roles: the setter SETTER, every other analysed-side track but the libero UNKNOWN. No rotation and no other role is derived: without slots there is nothing to derive them from.
 
-Disputed slots
+Measured, 2026-12-14
 
-FR-9 leaves a slot it cannot pin down empty and marks the tracks disputing it role UNKNOWN (python -m src.rotation --write). A candidate slot left empty stands for all of those tracks at their worst — the nearest start and the largest fall — so the other candidate wins only by beating every one of them. An empty slot never names a setter: which track holds it is exactly what is not known. Disputed tracks keep role UNKNOWN.
+The clips are now named by rotation (CONTEXT.md section 1): rally_0001 is rotation_2, rally_0011 rotation_6. rotation_1 (contact 129 by eye): #11 (track 19) 1.67 m, lead 1.84 m. rotation_3 (contact 139 by eye): #11 (track 18) 1.76 m, track 13 (#11 earlier) skipped, lead 4.02 m over track 10. rotation_5 (contact 126 by eye): #11 (track 23) 1.70 m, lead 1.58 m.
 
-Stage F: roles
+rally_0001, contact frame 131, window 132-176: #11 (track 5) median 1.73 m, seen in 44 of 45 frames; next track 4 at 6.72 m. Lead 4.99 m, confidence 1.0.
 
-CourtModel.roles_by_slot maps the fixed 5-1 lineup order (setter, outside, middle, opposite, outside, middle) onto the slots from the setter's, with LIBERO in the back-row middle's slot.
-
-Confidence
-
-Decided by the fall: how far the gap cleared the margin, as a fraction of the margin, capped at 1. Decided by the setting position: the smaller of how far inside the radius the setter started and how far outside it the other candidate did, each as a fraction of the radius.
-
-Measured on rally_0001, 2026-12-12
-
-As first built, window frames 0-90: libero (#22) in slot 1, so the setter is in slot 2 or 5. Slot 2 is #11 (track 5), 0.67 m from the zone, falling 0.16 m; slot 5 is disputed between #1 and #8 (tracks 10 and 1), nearest 7.41 m, falling 0.00 m. The falls differ by less than the margin, only #11 starts within the radius: setter #11, rotation 2, confidence 0.55. Roles: slot 4 #24 MIDDLE, slot 6 #17 OUTSIDE, slots 3 and 5 OUTSIDE and OPPOSITE between #1 and #8, both UNKNOWN.
-
-Re-anchored 2026-12-12 at FR-29's serve contact, frame 131: before is frames 0-131, after 132-176. Slot 5's tracks (#8 ends at frame 128, #1's formation track at 16) are not seen after contact, so the falls are not compared; #11's formation position is 0.52 m from the zone, the other candidates' nearest 7.42 m: setter #11, confidence 0.66. #11 then moves away from the zone, towards the pass, before setting at about frame 178. First built with the window from frame 0 to 90, all before the serve.
-
-On the serve-receive fixture, all six states name the right setter and every role matches the file: five by convergence, the state with the setter in slot 2 by the setting position.
+rally_0011, contact frame 138, window 139-183: #11 (track 6) median 2.07 m, seen in 43 of 45; next track 13 (#17, at the net on the right) at 3.13 m. Lead 1.06 m, confidence 1.0.
 
 What it deliberately does not do
 
-- Correct an airborne player's court position (section 7). The setter jump-sets; the fall is measured before the set.
-- Read jersey numbers (stage G).
-- Find the set contact moment. Nothing does yet.
-- Resolve FR-9's disputed pair, or rejoin fragments (FR-5).
-- Give a role to tracks outside the formation: later fragments of the same players keep no role.
+- Find the rotation or the roles other than the setter's. Open since the rule change.
+- Use FR-9's slots. FR-9 and the serve-receive fixture are kept for footage from before 2025.
+- Detect the set itself. That needs the set contact moment, which nothing finds yet.
 
 Files
 
 __init__.py     exports the stage and its vocabulary
 __main__.py     python -m src.setter
-identifier.py   SetterIdentifier, SetterResult, Candidate, Route, ConfigLike, SetterError, apply_roles
+identifier.py   SetterIdentifier, SetterResult, Candidate, ConfigLike, SetterError, apply_roles
 cli.py          main, describe; the composition root
 
 Config
 
-setter.convergence_window_seconds  1.5  after serve contact; the set on rally_0001 is 1.57 s after it; the fixture's thinnest gap is 0.64 m
-setter.setting_zone_radius         1.5  metres; "already at the setting position"; starting value, one clip
-setter.ambiguity_margin            0.5  metres one fall must beat the other by; under the fixture's thinnest, 0.64
-setter.min_runner_close_metres     0.5  metres a back-row runner must close on the net to veto; above rally_0001's largest, 0.22; starting value, one clip
+setter.convergence_window_seconds  1.5   seconds after serve contact the medians are taken over
+setter.ambiguity_margin            0.5   metres the nearest candidate must lead the next by
+setter.min_seen_fraction           0.33  share of the window's frames a track must be seen in to be a candidate
+
+All starting values from two clips.
 
 CLI
 
-python -m src.rotation dataset.json --write slotted.json
-python -m src.setter slotted.json [--config path] [--output summary.json] [--write roles.json]
+python -m src.serve dataset.json --write served.json
+python -m src.setter served.json [--config path] [--output summary.json] [--write roles.json]
 
-Prints a JSON summary. Exit 0 when the setter was named, 2 when the file was read and it could not be, 1 when the file or config would not load or the dataset has no analysed team. With --write, an unresolved run marks every slotted track but the libero UNKNOWN.
+Prints a JSON summary. Exit 0 when the setter was named, 2 when the file was read and it could not be, 1 when the file or config would not load or the dataset has no analysed team. With --write the analysed side's roles are written: SETTER and UNKNOWN, or all UNKNOWN when unresolved.

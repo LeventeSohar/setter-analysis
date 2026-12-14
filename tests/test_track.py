@@ -1434,27 +1434,32 @@ def test_an_observation_built_without_the_flag_is_not_a_continuation() -> None:
 
 
 def test_one_detection_and_continuations_do_not_confirm_a_track(stage: PlayerTracker) -> None:
-    # Continuations alone reach the confirmation count; the track is discarded.
+    # Enough continuations in reach to reach the confirmation count, but a
+    # tentative track is offered none, so it keeps its one detection and is
+    # discarded with it.
     needed = SETTINGS[CONFIG_KEY_MIN_CONFIRM]
     continuations = [cut(f, 500.0, 400.0) for f in range(1, needed + 2)]
     result = stage.track([server(0)], times(needed + 2), continuations)
     assert result.tracks == ()
     assert result.discarded_tracks == 1
-    assert result.continuations_used == len(continuations)
+    assert result.discarded_observations == 1
+    assert result.continuations_used == 0
 
 
 def test_a_track_is_confirmed_by_its_detections_only(stage: PlayerTracker) -> None:
-    # Detection, two continuations, detection: four observations against the
-    # three needed, but two detections. A third detection confirms it.
+    # Detection, two continuations in reach, detection: the track is still
+    # tentative in frames 1 and 2, so it takes neither, and with two
+    # detections against the three needed it is discarded. A third detection
+    # confirms it, still without the continuations it was never offered.
     needed = SETTINGS[CONFIG_KEY_MIN_CONFIRM]
     continuations = [cut(f, 500.0, 400.0) for f in (1, 2)]
     short = stage.track([server(f) for f in (0, 3)], times(4), continuations)
-    assert short.continuations_used == 2
+    assert short.continuations_used == 0
     assert short.tracks == ()
     assert short.discarded_tracks == 1
     enough = stage.track([server(f) for f in (0, 3, 4)], times(5), continuations)
     assert len(enough.tracks) == 1
-    assert sum(not flag for flag in flags(enough.tracks[0])) == needed
+    assert flags(enough.tracks[0]) == [False] * needed
 
 
 def _shifted_continuations(stage: PlayerTracker, last: Sequence[float]) -> TrackingResult:
@@ -1712,13 +1717,15 @@ def test_every_observation_kept_or_discarded_is_a_detection_or_a_continuation_ta
     stage: PlayerTracker,
 ) -> None:
     # A kept server carried by a continuation, and a stranger behind the far
-    # baseline detected once and extended once, who never confirms.
+    # baseline detected once, who never confirms and so is offered the
+    # continuation in his reach but cannot take it: that one is dropped.
     player = [server(f, 300.0) for f in (0, 1, 2, 4)]
     stranger = [server(1, 1000.0)]
     continuations = [cut(3, 300.0, 400.0), cut(2, 1000.0, 400.0)]
     result = stage.track(player + stranger, times(5), continuations)
     kept = sum(len(track.observations) for track in result.tracks)
-    assert result.continuations_used == 2
+    assert result.continuations_used == 1
+    assert result.discarded_observations == len(stranger)
     assert kept + result.discarded_observations == (
         result.detection_count + result.continuations_used
     )
@@ -1823,6 +1830,233 @@ def test_describe_reports_the_continuations_used(stage: PlayerTracker) -> None:
     result = stage.track(detections, times(5), [cut(3, 500.0, 400.0)])
     assert result.continuations_used == 1
     assert describe(result)["continuationsUsed"] == result.continuations_used
+
+
+# --- Only a confirmed track takes a continuation ------------------------------
+#
+# A tentative track is not yet a person: on rally_0011 the server's arm-raised
+# frame, refused on colour, opened one that sat nearer his continuations, took
+# them all and was discarded with them.
+
+
+@WITH_A_DETECTION_ELSEWHERE
+def test_a_tentative_track_nearer_a_continuation_does_not_take_it_from_a_confirmed_one(
+    elsewhere: bool,
+) -> None:
+    # A is confirmed behind the far baseline by frame 2. In frame 2 a second
+    # box opens tentative track B, 1.6 gates away so out of A's reach. In
+    # frame 3 only a continuation is found, 0.9 gates from A and 0.7 from B:
+    # B is the cheaper pair and still does not take it; A does.
+    stage = make()
+    needed = SETTINGS[CONFIG_KEY_MIN_CONFIRM]
+    unit = GATE * HEIGHT
+    a = [server(f) for f in range(needed)]
+    b = [server(needed - 1, 500.0 + 1.6 * unit, marker=behind_far(8.0))]
+    frames = needed + 1
+    detections = a + b + (_elsewhere(range(frames)) if elsewhere else [])
+    continuations = [cut(needed, 500.0 + 0.9 * unit, 400.0)]
+    result = stage.track(detections, times(frames), continuations)
+    first = next(track for track in result.tracks if track.observations[0].box == a[0].box)
+    assert flags(first) == [False] * needed + [True]
+    assert result.continuations_used == 1
+    assert result.discarded_tracks == 1
+    assert result.discarded_observations == len(b)
+
+
+def test_a_track_is_offered_continuations_from_the_frame_it_is_confirmed() -> None:
+    # Two detections confirm. Detection, continuation, detection, continuation:
+    # the first continuation comes while the track is tentative and is
+    # dropped, the second after it is confirmed and is taken.
+    stage = make(**{CONFIG_KEY_MIN_CONFIRM: 2})
+    continuations = [cut(f, 500.0, 400.0) for f in (1, 3)]
+    result = stage.track([server(f) for f in (0, 2)], times(4), continuations)
+    assert len(result.tracks) == 1
+    assert [o.frame_index for o in result.tracks[0].observations] == [0, 2, 3]
+    assert flags(result.tracks[0]) == [False, False, True]
+    assert result.continuations_used == 1
+
+
+# --- A server is also matched against the far half's colour -------------------
+#
+# The server's torso band reads differently standing and airborne. Here his
+# standing colour lies 0.9 limits to one side of the far players' jersey and his
+# airborne colour 0.9 limits to the other, so the two are 1.8 limits apart:
+# beyond his own reference, within the far half's colour. The far players stand
+# in the middle of the far half, out of motion reach of the server in pixels,
+# so they never compete for his boxes.
+
+FAR_HALF = Point(x=4.5, y=COURT.net_y + COURT.half_length / 2.0)
+STANDING = shifted(FAR_JERSEY, db=-0.9 * MAX_COLOUR)
+AIRBORNE = shifted(FAR_JERSEY, db=0.9 * MAX_COLOUR)
+
+
+def far_players(
+    frames: Sequence[int],
+    colours: Sequence[Sequence[float]] = (FAR_JERSEY,) * 3,
+    marker: Point = FAR_HALF,
+) -> list[Seen]:
+    """Players standing still at ``marker``, one per colour, far out of the
+    server's reach in pixels."""
+    return [
+        seen(f, 900.0 + 150.0 * k, 100.0, marker=marker, colour=colour)
+        for f in frames
+        for k, colour in enumerate(colours)
+    ]
+
+
+def _serve(
+    where: Point,
+    others: Sequence[Seen] = (),
+    continuations: Sequence[Seen] = (),
+    stage: Optional[PlayerTracker] = None,
+) -> tuple[TrackingResult, Track]:
+    """A player detected standing at ``where`` in frame 0 and airborne behind
+    the far baseline in frame 1, at the same pixels. Returns the result and
+    the track that began with the standing box."""
+    # The premise: his own reference refuses his airborne box, the far
+    # players' jersey accepts it, and they stand in the far half.
+    assert math.dist(STANDING, AIRBORNE) > MAX_COLOUR
+    assert math.dist(FAR_JERSEY, AIRBORNE) <= MAX_COLOUR
+    assert FAR_HALF.y > COURT.net_y and FAR_HALF.y < COURT.length
+    stage = stage if stage is not None else make(**{CONFIG_KEY_MIN_CONFIRM: 1})
+    standing = seen(0, 500.0, 400.0, marker=where, colour=STANDING)
+    airborne = seen(1, 500.0, 400.0, marker=behind_far(4.5), colour=AIRBORNE)
+    result = stage.track([standing, airborne, *others], times(2), continuations)
+    first = next(track for track in result.tracks if track.observations[0].box == standing.box)
+    return result, first
+
+
+@pytest.mark.parametrize(
+    "where, taken",
+    (
+        (behind_far(4.5), True),
+        (Point(x=4.5, y=COURT.length), False),  # on the far baseline
+        (Point(x=4.5, y=COURT.net_y / 2.0), False),  # on the near half
+        (Point(x=4.5, y=-2.0), False),  # behind the near baseline
+    ),
+    ids=("behind-the-far-baseline", "on-the-far-baseline", "on-the-court", "behind-the-near-baseline"),
+)
+def test_a_box_in_the_far_half_s_colour_is_legal_only_for_a_track_last_detected_behind_the_far_baseline(
+    where: Point, taken: bool
+) -> None:
+    result, first = _serve(where, far_players(range(2)))
+    assert len(first.observations) == (2 if taken else 1)
+    assert result.colour_refusals == (0 if taken else 1)
+
+
+def test_the_far_half_s_colour_is_added_to_the_reference_not_put_in_its_place() -> None:
+    # A track behind the far baseline whose next box matches its own reference
+    # and lies 1.25 limits from the far players' jersey still takes it.
+    standing = shifted(FAR_JERSEY, da=1.25 * MAX_COLOUR)
+    assert math.dist(standing, FAR_JERSEY) > MAX_COLOUR
+    stage = make(**{CONFIG_KEY_MIN_CONFIRM: 1})
+    detections = [
+        server(0, colour=standing),
+        server(1, colour=standing),
+        *far_players(range(2)),
+    ]
+    result = stage.track(detections, times(2))
+    assert len(result.tracks) == 1 + 3
+    assert result.colour_refusals == 0
+
+
+@pytest.mark.parametrize(
+    "others, continuations",
+    (
+        ((), ()),
+        (far_players(range(2), marker=Point(x=4.5, y=COURT.net_y / 2.0)), ()),
+        (far_players(range(2), marker=behind_far(1.0)), ()),
+        (far_players(range(2), marker=Point(x=4.5, y=COURT.net_y)), ()),
+        ((), far_players(range(2))),
+    ),
+    ids=(
+        "nobody",
+        "detections-on-the-near-half",
+        "detections-behind-the-far-baseline",
+        "detections-on-the-net",
+        "continuations-in-the-far-half",
+    ),
+)
+def test_with_no_detection_in_the_far_half_a_server_has_only_his_own_reference(
+    others: Sequence[Seen], continuations: Sequence[Seen]
+) -> None:
+    # The far players' jersey is everywhere here except on a DETECTION standing
+    # between the net and the far baseline, so there is no far-half colour and
+    # the airborne box is refused.
+    result, first = _serve(behind_far(4.5), others, continuations)
+    assert len(first.observations) == 1
+    assert result.colour_refusals == 1
+    assert result.continuations_used == 0
+
+
+def test_the_far_half_s_colour_is_a_per_axis_median_not_a_mean() -> None:
+    # Two players in the jersey and one reading ten limits off on both axes:
+    # the median is the jersey, the mean is over four limits from it.
+    outlier = shifted(FAR_JERSEY, da=10.0 * MAX_COLOUR, db=10.0 * MAX_COLOUR)
+    colours = (FAR_JERSEY, FAR_JERSEY, outlier)
+    mean = tuple(sum(c[axis] for c in colours) / len(colours) for axis in range(2))
+    assert math.dist(mean, AIRBORNE) > MAX_COLOUR
+    result, first = _serve(behind_far(4.5), far_players(range(2), colours))
+    assert len(first.observations) == 2
+    assert result.colour_refusals == 0
+
+
+def test_the_far_half_s_colour_pools_the_whole_clip_not_the_frames_so_far() -> None:
+    # The far players are detected only after the airborne box.
+    stage = make(**{CONFIG_KEY_MIN_CONFIRM: 1})
+    standing = seen(0, 500.0, 400.0, marker=behind_far(4.5), colour=STANDING)
+    airborne = seen(1, 500.0, 400.0, marker=behind_far(4.5), colour=AIRBORNE)
+    result = stage.track([standing, airborne, *far_players((2, 3))], times(4))
+    first = next(track for track in result.tracks if track.observations[0].box == standing.box)
+    assert [o.frame_index for o in first.observations] == [0, 1]
+
+
+def test_the_far_half_s_colour_belongs_to_one_clip() -> None:
+    # The same stage run on a clip with far players, then on one without:
+    # nothing carries over, so the second refuses the airborne box.
+    stage = make(**{CONFIG_KEY_MIN_CONFIRM: 1})
+    _, with_them = _serve(behind_far(4.5), far_players(range(2)), stage=stage)
+    result, alone = _serve(behind_far(4.5), stage=stage)
+    assert len(with_them.observations) == 2
+    assert len(alone.observations) == 1
+    assert result.colour_refusals == 1
+
+
+@WITH_A_DETECTION_ELSEWHERE
+@pytest.mark.parametrize("with_far_players", (True, False), ids=("far-players", "no-far-players"))
+def test_a_continuation_in_the_far_half_s_colour_extends_a_server(
+    elsewhere: bool, with_far_players: bool
+) -> None:
+    # Standing behind the far baseline in frame 0, only cut off in frame 1, in
+    # his airborne colour. The far players are seen in frame 0 only, so frame 1
+    # holds a detection only when ``elsewhere`` puts one there.
+    stage = make(**{CONFIG_KEY_MIN_CONFIRM: 1})
+    detections = [seen(0, 500.0, 400.0, marker=behind_far(4.5), colour=STANDING)]
+    detections += far_players((0,)) if with_far_players else []
+    detections += _elsewhere(range(2)) if elsewhere else []
+    result = stage.track(
+        detections, times(2), [cut(1, 500.0, 400.0, marker=behind_far(4.5), colour=AIRBORNE)]
+    )
+    first = next(track for track in result.tracks if track.observations[0].box == detections[0].box)
+    assert flags(first) == ([False, True] if with_far_players else [False])
+    assert result.continuations_used == (1 if with_far_players else 0)
+    assert result.colour_refusals == (0 if with_far_players else 1)
+
+
+def test_the_far_half_s_colour_is_judged_on_the_last_detection_not_the_last_observation() -> None:
+    # Detected standing behind the far baseline, carried in frame 1 by a
+    # continuation in his own colour whose court position lies on the near
+    # half, then detected airborne in frame 2: the last DETECTION was behind
+    # the far baseline, so the far half's colour still applies.
+    stage = make(**{CONFIG_KEY_MIN_CONFIRM: 1})
+    standing = seen(0, 500.0, 400.0, marker=behind_far(4.5), colour=STANDING)
+    on_court = Point(x=4.5, y=COURT.net_y / 2.0)
+    carried = cut(1, 500.0, 400.0, marker=on_court, colour=STANDING)
+    airborne = seen(2, 500.0, 400.0, marker=behind_far(4.5), colour=AIRBORNE)
+    result = stage.track([standing, airborne, *far_players(range(3))], times(3), [carried])
+    first = next(track for track in result.tracks if track.observations[0].box == standing.box)
+    assert flags(first) == [False, True, False]
+    assert result.colour_refusals == 0
 
 
 # --- The torso colour seam (appearance.py) ------------------------------------
