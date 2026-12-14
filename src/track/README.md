@@ -44,6 +44,8 @@ Per frame
 4. Solve the assignment and drop forbidden pairs.
 5. Every unmatched detection opens a tentative track, confirmed at track.min_confirm_observations observations. A tentative track that never gets there is discarded as noise and counted.
 
+6. Continuations (FR-2's boxes cut off by a board behind the far baseline) are offered next, only to tracks this frame's detections left unmatched and whose last detection stood behind the far baseline, through the same gates and assignment. One left over is dropped: a continuation never starts a track and never confirms one, its colour stays out of the reference, and a track closes track.max_missing_seconds after its last detection, so continuations cannot keep it alive. Without those two rules, on rally_0011 38 tracks took 5263 continuations, the libero's 302 of them from a seated spectator, and FR-8's far colour moved from (-5, 31) to (-1, -5). With them, 24 are taken and 131 of 133 tracks are unchanged.
+
 What it deliberately does not do
 
 - Assign teams or sides, or find the libero. That is FR-8, which can cluster the same colours FR-5 only compares.

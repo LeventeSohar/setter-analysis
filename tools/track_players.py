@@ -74,7 +74,8 @@ def detect(paths: Sequence[Path], first_index: int, transform, config, batch: in
     """Run FR-2 over the frames in batches, so a long clip does not sit in memory,
     and measure each detection's torso colour from the frame it was found in.
 
-    Returns the detections file's records. The colour is measured here because
+    Returns the detections file's records and its continuations, FR-2's boxes cut
+    off by an occluding edge. The colour is measured here because
     this is where the frames are already loaded; FR-5's CLI opens no frames.
     """
     from src.detect.detector import PlayerDetector
@@ -86,6 +87,7 @@ def detect(paths: Sequence[Path], first_index: int, transform, config, batch: in
     engine = YoloDetector(confidence=stage.confidence_threshold)
     colour = TorsoColour(config)
     records = []
+    cut = []
     for start in range(0, len(paths), batch):
         chunk = paths[start:start + batch]
         images = load_frames(chunk)
@@ -95,16 +97,17 @@ def detect(paths: Sequence[Path], first_index: int, transform, config, batch: in
             detector=engine,
             frame_indices=[first_index + start + offset for offset in range(len(chunk))],
         )
-        for d in result.detections:
-            image = images[d.frame_index - first_index - start]
-            records.append({
-                "frameIndex": d.frame_index,
-                "box": d.box.to_dict(),
-                "courtPosition": d.court_position.to_dict(),
-                "confidence": d.confidence,
-                "appearance": list(colour.measure(image, d.box)),
-            })
-    return records
+        for kind, found in (("detection", result.detections), ("continuation", result.continuations)):
+            for d in found:
+                image = images[d.frame_index - first_index - start]
+                (records if kind == "detection" else cut).append({
+                    "frameIndex": d.frame_index,
+                    "box": d.box.to_dict(),
+                    "courtPosition": d.court_position.to_dict(),
+                    "confidence": d.confidence,
+                    "appearance": list(colour.measure(image, d.box)),
+                })
+    return records, cut
 
 
 def write_tracks(result, output: Path) -> None:
@@ -261,7 +264,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 1
     transform = calibration.transform
 
-    detections = detect(
+    detections, continuations = detect(
         arguments.frames, arguments.first_index, transform, config, arguments.batch
     )
     frames = [
@@ -269,16 +272,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
          "timestamp": (arguments.first_index + offset) / arguments.frame_rate}
         for offset in range(len(arguments.frames))
     ]
-    arguments.output.write_text(json.dumps({"frames": frames, "detections": detections}))
-    print(f"FR-2: {len(detections)} detections over {len(frames)} frames; wrote {arguments.output}")
+    arguments.output.write_text(
+        json.dumps({"frames": frames, "detections": detections, "continuations": continuations})
+    )
+    print(
+        f"FR-2: {len(detections)} detections and {len(continuations)} continuations "
+        f"over {len(frames)} frames; wrote {arguments.output}"
+    )
 
     if arguments.tracks is not None or arguments.dataset is not None or arguments.overlay is not None:
-        from src.track.cli import read_detections
+        from src.track.cli import read_continuations, read_detections
         from src.track.tracker import PlayerTracker
 
         # Read back what was written, so the tracks are exactly what FR-5's own
         # CLI would produce from the same file.
-        result = PlayerTracker(config).track(*read_detections(arguments.output))
+        result = PlayerTracker(config).track(
+            *read_detections(arguments.output), read_continuations(arguments.output)
+        )
         for note in result.notes:
             print(f"FR-5: {note}")
         if arguments.tracks is not None:

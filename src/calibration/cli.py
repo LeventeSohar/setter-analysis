@@ -109,7 +109,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--detection-confidence",
         type=float,
         default=1.0,
-        help="FR-4's own confidence, carried through (default 1.0)",
+        help="FR-4's own confidence; zero means FR-4 refused, so nothing is calibrated (default 1.0)",
     )
     parser.add_argument(
         "--predicted",
@@ -158,11 +158,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"error: {error}")
         return EXIT_FAILED
 
-    result = stage.calibrate(
-        boundary,
-        checks=checks,
-        detection_confidence=arguments.detection_confidence,
-        predicted_lines=arguments.predicted,
-    )
+    try:
+        result = stage.calibrate(
+            boundary,
+            checks=checks,
+            detection_confidence=arguments.detection_confidence,
+            predicted_lines=arguments.predicted,
+        )
+    except CalibrationError as error:
+        print(f"error: {error}")
+        return EXIT_FAILED
     print(json.dumps(describe(result), indent=2))
     return EXIT_RESOLVED if result.is_resolved else EXIT_UNRESOLVED

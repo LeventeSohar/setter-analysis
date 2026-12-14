@@ -28,6 +28,12 @@ It does not assign teams or sides. Splitting near from far is one comparison aga
 
 It does not track. A detection belongs to one frame and has no identity; FR-5 joins them.
 
+Continuations
+
+Behind the far baseline an advertising board can hide a person's legs. On rally_0011 the server stands in front of it until he jumps; airborne, his box ends at the board's top edge, projecting 29 m out among seated spectators whose boxes end on the same row. One frame cannot tell them apart; a track can, because he was kept a moment earlier. So a box dropped for lying past the far margin, whose bottom edge sits on the occluding edge and which lies within the court's width, is returned in continuations, never in detections. FR-5 may use one only to extend a track it already has. Its court position is the board's edge, not a foot.
+
+The edge is found per call: the bottom row on which far-side boxes past the margin pile up in the most frames, ties going to the densest row. Row 176-177 on rally_0011 (every detected server box from frame 133 to 147 is a continuation, his raised hand at 139), row 209 on rally_0001, in 97-100% of frames on both.
+
 It does not detect the ball. FR-3 is unimplemented. YOLO's sports ball class finds zero to one ball across the twenty reference stills, which is not a basis for anything, and nothing in the section 13 pipeline uses the ball. It needs its own approach.
 
 Config
@@ -35,8 +41,11 @@ Key	Meaning
 detector.confidence	below this a box is not considered. 0.2 — low on purpose, see above
 detector.min_box_height_pixels	150. The camera is low, so a player's height in pixels barely changes with depth (185-297 px right across the court) while background people measure 55-166 px
 detector.court_margin_metres	2.0. How far outside the court feet may land and still count
+detector.far_margin_metres	8.0. The same, behind the far baseline only, where a jump-server's feet project several metres back
+detector.occluder_row_tolerance_pixels	5.0. How close a box's bottom edge must be to the occluding edge to be a continuation; rally_0011's pile-up spans about +-4.8 px
+detector.min_occluder_frame_fraction	0.5. How many of the frames must have a box ending on a row for it to be an occluding edge; measured 0.97-1.00
 
-All three are starting values from one clip. min_box_height_pixels is resolution-dependent and would be wrong at 1080p; see CONTEXT.md section 12.
+All are starting values from one or two clips. min_box_height_pixels is resolution-dependent and would be wrong at 1080p; see CONTEXT.md section 12.
 
 Detection quality, measured
 

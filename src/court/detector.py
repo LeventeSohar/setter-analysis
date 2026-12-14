@@ -67,6 +67,7 @@ CONFIG_KEY_MAX_FIT_RESIDUAL = "court.max_fit_residual_pixels"
 CONFIG_KEY_MIN_COVERAGE = "court.min_cross_line_coverage_fraction"
 CONFIG_KEY_MAX_OVERHANG = "court.max_cross_line_overhang_fraction"
 CONFIG_KEY_MAX_DISAGREEMENT = "court.max_sample_disagreement_pixels"
+CONFIG_KEY_BAND_MARGIN = "court.side_line_band_margin_pixels"
 
 # A model with three parameters needs four observations before a residual can
 # mean anything: with three it passes through every point by construction.
@@ -291,6 +292,7 @@ class CourtDetector:
         self._min_coverage = _read_number(config, CONFIG_KEY_MIN_COVERAGE)
         self._max_overhang = _read_number(config, CONFIG_KEY_MAX_OVERHANG)
         self._max_disagreement = _read_number(config, CONFIG_KEY_MAX_DISAGREEMENT)
+        self._band_margin = _read_number(config, CONFIG_KEY_BAND_MARGIN)
 
         if not 0.0 < self._min_length_fraction <= 1.0:
             raise CourtError(
@@ -343,6 +345,11 @@ class CourtDetector:
             raise CourtError(
                 f"{CONFIG_KEY_MAX_DISAGREEMENT} must be positive, "
                 f"got {self._max_disagreement}"
+            )
+        if self._band_margin < 0.0:
+            raise CourtError(
+                f"{CONFIG_KEY_BAND_MARGIN} must be zero or more, "
+                f"got {self._band_margin}"
             )
         self._config = config
         self._detector = detector
@@ -585,9 +592,9 @@ class CourtDetector:
             inside = [
                 candidate
                 for candidate in cross_candidates
-                if top - self._merge_tolerance
+                if top - self._band_margin
                 <= candidate.position
-                <= bottom + self._merge_tolerance
+                <= bottom + self._band_margin
             ]
             outside = [c for c in cross_candidates if c not in inside]
             if outside:

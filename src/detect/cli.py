@@ -37,6 +37,8 @@ def describe(result: DetectionResult) -> dict[str, Any]:
         "frameCount": result.frame_count,
         "peopleFound": result.people_found,
         "kept": len(result.detections),
+        "continuations": len(result.continuations),
+        "occluderRow": result.occluder_row,
         "rejected": {
             "offCourt": result.rejected_off_court,
             "tooShort": result.rejected_short,

@@ -26,6 +26,8 @@ from src.detect.detector import (
     CONFIG_KEY_COURT_MARGIN,
     CONFIG_KEY_FAR_MARGIN,
     CONFIG_KEY_MIN_BOX_HEIGHT,
+    CONFIG_KEY_OCCLUDER_FRACTION,
+    CONFIG_KEY_OCCLUDER_TOLERANCE,
     DetectError,
     Detection,
     DetectionResult,
@@ -45,12 +47,19 @@ COURT_MARGIN = 2.0
 # decided. Wider, as the shipped one is: a jump-serving server's airborne feet
 # project several metres behind the far baseline.
 FAR_MARGIN = 5.0
+# Pixels either side of the occluding edge a cut-off box may end. Chosen for
+# these tests, not read from the shipped file; test_config.py pins that one.
+OCCLUDER_TOLERANCE = 5.0
+# A half: an edge needs a box on it in at least every other frame.
+OCCLUDER_FRACTION = 0.5
 
 SETTINGS = {
     CONFIG_KEY_CONFIDENCE: 0.2,
     CONFIG_KEY_MIN_BOX_HEIGHT: 150.0,
     CONFIG_KEY_COURT_MARGIN: COURT_MARGIN,
     CONFIG_KEY_FAR_MARGIN: FAR_MARGIN,
+    CONFIG_KEY_OCCLUDER_TOLERANCE: OCCLUDER_TOLERANCE,
+    CONFIG_KEY_OCCLUDER_FRACTION: OCCLUDER_FRACTION,
 }
 
 COURT = CourtModel()
@@ -89,6 +98,18 @@ def person_at(x: float, y: float, height: float = 200.0, confidence: float = 0.9
 def court_person(across: float, along: float, **kwargs):
     """Return a box whose feet land at ``(across, along)`` in court metres."""
     return person_at(x=100.0 + across * 100.0, y=720.0 - along * 40.0, **kwargs)
+
+
+def crowd(**kwargs):
+    """Return a spectator in the stands: far behind the far baseline and wide of it.
+
+    Wide on purpose. Behind the far baseline *within* the court's width, a box
+    past the far margin may be a continuation (see the section below), and in a
+    one-frame call a lone box there is its own occluding edge.
+    """
+    return court_person(
+        COURT.width + COURT_MARGIN + 1.0, COURT.length + FAR_MARGIN + 17.0, **kwargs
+    )
 
 
 @pytest.fixture(name="stage")
@@ -158,7 +179,7 @@ def test_a_player_on_the_court_is_kept(stage: PlayerDetector) -> None:
 
 def test_the_crowd_is_dropped(stage: PlayerDetector) -> None:
     """Behind the far baseline by a long way, which is where a crowd sits."""
-    result = run(stage, [court_person(4.5, 40.0)])
+    result = run(stage, [crowd()])
     assert result.detections == ()
     assert result.rejected_off_court == 1
 
@@ -169,7 +190,7 @@ def test_confidence_does_not_decide(stage: PlayerDetector) -> None:
     Measured on the reference clip — a spectator at 0.60 and a court player at
     0.38. If confidence were the filter, this test would keep the wrong one.
     """
-    spectator = court_person(4.5, 40.0, confidence=0.60)
+    spectator = crowd(confidence=0.60)
     player = court_person(4.5, 9.0, confidence=0.38)
     result = run(stage, [spectator, player])
 
@@ -317,6 +338,369 @@ def test_the_far_margin_follows_the_court_it_is_given() -> None:
     assert run(stage, [court_person(COURT.width / 2, along)]).detections == ()
 
 
+#Continuations: boxes cut off by an occluding edge behind the far baseline
+#
+# Under TRANSFORM an image row is one distance along the court, so the rows
+# past the far margin are negative: the edge is placed in the stands, five
+# metres past the far margin, and every row below is derived from it.
+
+OCCLUDER_ALONG = COURT.length + FAR_MARGIN + 5.0
+
+
+def row_for(along: float) -> float:
+    """Return the image row whose feet land ``along`` metres up the court."""
+    return 720.0 - along * 40.0
+
+
+EDGE_ROW = row_for(OCCLUDER_ALONG)
+
+
+def on_row(row: float, across: float = COURT.width / 2, **kwargs):
+    """Return a box ending on image row ``row``, ``across`` metres from the left."""
+    kwargs.setdefault("height", 120.0)
+    return person_at(x=100.0 + across * 100.0, y=row, **kwargs)
+
+
+def board(row: float = EDGE_ROW, per_frame: int = 2) -> list:
+    """Return the boxes of spectators whose legs the board hides, in one frame.
+
+    All within the court's width, since only those can establish an edge.
+    """
+    return [on_row(row, across=1.0 + seat) for seat in range(per_frame)]
+
+
+def project(transform: Sequence[Sequence[float]], x: float, y: float) -> Point:
+    """Project an image point, so a test can state where its box really lands."""
+    w = transform[2][0] * x + transform[2][1] * y + transform[2][2]
+    return Point(
+        x=(transform[0][0] * x + transform[0][1] * y + transform[0][2]) / w,
+        y=(transform[1][0] * x + transform[1][1] * y + transform[1][2]) / w,
+    )
+
+
+def run_with(stage: PlayerDetector, transform, *frames) -> DetectionResult:
+    """Run the stage over stubbed frames with a transform other than TRANSFORM."""
+    return stage.detect(
+        images=[object()] * len(frames), transform=transform, detector=StubDetector(frames)
+    )
+
+
+def bottoms(detections) -> list[float]:
+    """Return each detection's bottom row, for comparing against an edge."""
+    return [d.box.y + d.box.height for d in detections]
+
+
+# Distance along the court now also falls with image x, so one image row holds
+# both the stands (left) and the court (right). Under TRANSFORM a row is a
+# single distance and "on the edge row but not past the far margin" cannot be
+# built.
+SHEARED = [
+    [0.01, 0.0, -1.0],
+    [-0.04, -0.025, 22.0],
+    [0.0, 0.0, 1.0],
+]
+
+
+@pytest.mark.parametrize("key", (CONFIG_KEY_OCCLUDER_TOLERANCE, CONFIG_KEY_OCCLUDER_FRACTION))
+def test_an_unset_occluder_key_fails_at_construction(key: str) -> None:
+    partial = {k: v for k, v in SETTINGS.items() if k != key}
+    with pytest.raises(DetectError, match=re.escape(key) + " is not available"):
+        PlayerDetector(StubConfig(partial))
+
+
+@pytest.mark.parametrize("key", (CONFIG_KEY_OCCLUDER_TOLERANCE, CONFIG_KEY_OCCLUDER_FRACTION))
+@pytest.mark.parametrize("value", ("0.5", None, True, [0.5]))
+def test_an_occluder_key_that_is_not_a_number_is_refused(key: str, value: object) -> None:
+    """``True`` included: it is an int in Python and would pass as a fraction of 1."""
+    with pytest.raises(DetectError, match=re.escape(key) + " must be a number"):
+        PlayerDetector(StubConfig({**SETTINGS, key: value}))
+
+
+def test_a_negative_occluder_tolerance_is_refused() -> None:
+    with pytest.raises(
+        DetectError, match=re.escape(CONFIG_KEY_OCCLUDER_TOLERANCE) + " must be at least 0.0"
+    ):
+        PlayerDetector(StubConfig({**SETTINGS, CONFIG_KEY_OCCLUDER_TOLERANCE: -0.5}))
+
+
+def test_a_zero_occluder_tolerance_is_accepted_and_means_the_exact_row() -> None:
+    stage = PlayerDetector(StubConfig({**SETTINGS, CONFIG_KEY_OCCLUDER_TOLERANCE: 0.0}))
+    result = run(stage, board() + [on_row(EDGE_ROW + 1.0, across=5.0)])
+    assert result.occluder_row == EDGE_ROW
+    assert bottoms(result.continuations) == [EDGE_ROW] * 2
+
+
+@pytest.mark.parametrize("value", (-0.1, 1.1))
+def test_an_occluder_fraction_outside_zero_to_one_is_refused(value: float) -> None:
+    with pytest.raises(
+        DetectError,
+        match=re.escape(CONFIG_KEY_OCCLUDER_FRACTION) + " must be between 0.0 and 1.0",
+    ):
+        PlayerDetector(StubConfig({**SETTINGS, CONFIG_KEY_OCCLUDER_FRACTION: value}))
+
+
+def test_an_occluder_fraction_of_zero_is_refused_naming_the_key() -> None:
+    """Zero passes the range check, so it has a guard and a message of its own."""
+    with pytest.raises(
+        DetectError, match=re.escape(CONFIG_KEY_OCCLUDER_FRACTION) + " must be above 0"
+    ):
+        PlayerDetector(StubConfig({**SETTINGS, CONFIG_KEY_OCCLUDER_FRACTION: 0.0}))
+
+
+def test_an_occluder_fraction_of_one_is_accepted() -> None:
+    """At most 1, inclusive: an edge in every frame is a meaningful demand."""
+    stage = PlayerDetector(StubConfig({**SETTINGS, CONFIG_KEY_OCCLUDER_FRACTION: 1.0}))
+    assert run(stage, board(), board()).occluder_row == EDGE_ROW
+    assert run(stage, board(), []).occluder_row is None
+
+
+def test_a_server_cut_off_by_the_board_is_a_continuation_not_a_detection(
+    stage: PlayerDetector,
+) -> None:
+    """rally_0011: airborne, the server's box ends on the board's top edge."""
+    assert project(TRANSFORM, 550.0, EDGE_ROW).y > COURT.length + FAR_MARGIN, "precondition"
+    server = on_row(EDGE_ROW + OCCLUDER_TOLERANCE / 2, across=COURT.width / 2, height=200.0)
+    result = run(stage, board(), board(), board() + [server])
+
+    assert result.occluder_row == EDGE_ROW
+    assert result.detections == ()
+    assert server[0] in [c.box for c in result.continuations]
+    placed = next(c for c in result.continuations if c.box == server[0])
+    assert placed.frame_index == 2
+    assert placed.court_position.y > COURT.length + FAR_MARGIN, "the board's edge, not a foot"
+
+
+def test_continuations_are_not_counted_among_the_rejected(stage: PlayerDetector) -> None:
+    result = run(stage, board() + [crowd()], board())
+    assert len(result.continuations) == 4
+    assert result.rejected_off_court == 1, "only the spectator wide of the court"
+    assert result.rejected == 1
+
+
+def test_every_person_is_kept_rejected_or_a_continuation(stage: PlayerDetector) -> None:
+    """The reasons still add up once continuations exist, with nothing counted twice."""
+    frames = (
+        board() + [court_person(4.5, 9.0), crowd(), court_person(4.5, 9.0, height=100.0)],
+        board() + [court_person(4.5, 9.0, confidence=0.05)],
+    )
+    result = run(stage, *frames)
+    below_threshold = 1
+    assert result.people_found == (
+        len(result.detections) + len(result.continuations) + result.rejected + below_threshold
+    )
+
+
+def test_a_note_names_the_continuations_and_the_row(stage: PlayerDetector) -> None:
+    result = run(stage, board(), board(per_frame=3))
+    note = " ".join(result.notes)
+    assert re.search(
+        rf"\b{len(result.continuations)} boxes beyond the far margin end on the occluding "
+        rf"edge at row {EDGE_ROW:.0f}\b",
+        note,
+    ), note
+    assert "never as detections" in note
+
+
+def test_without_an_edge_there_is_no_continuation_note_and_no_row(
+    stage: PlayerDetector,
+) -> None:
+    result = run(stage, [court_person(4.5, 9.0)], [crowd()])
+    assert result.continuations == ()
+    assert result.occluder_row is None
+    assert "occluding edge" not in " ".join(result.notes)
+
+
+def test_the_edge_is_the_row_found_in_the_most_frames(stage: PlayerDetector) -> None:
+    """Frames, not boxes: a crowded row in one frame loses to a row in every frame."""
+    crowded = row_for(OCCLUDER_ALONG + 3.0)
+    frames = (
+        board(per_frame=1) + board(row=crowded, per_frame=6),
+        board(per_frame=1),
+        board(per_frame=1),
+    )
+    result = run(stage, *frames)
+    assert result.occluder_row == EDGE_ROW
+    assert crowded not in bottoms(result.continuations)
+
+
+def test_on_a_tie_the_edge_is_the_middle_of_the_pile_up_not_its_edge(
+    stage: PlayerDetector,
+) -> None:
+    """Three rows in every frame, each inside the tolerance of the next.
+
+    Only the middle one has both neighbours within the tolerance; the smaller
+    row would win if the count did not break the tie.
+    """
+    step = OCCLUDER_TOLERANCE * 0.8
+    rows = (EDGE_ROW - step, EDGE_ROW, EDGE_ROW + step)
+    frame = [on_row(row, across=2.0 + i) for i, row in enumerate(rows)]
+    result = run(stage, frame, frame, frame)
+    assert result.occluder_row == EDGE_ROW
+
+
+def test_on_a_full_tie_the_smaller_row_is_the_edge(stage: PlayerDetector) -> None:
+    """Two rows further apart than the tolerance, one box each in every frame."""
+    upper = EDGE_ROW
+    lower = EDGE_ROW + 3 * OCCLUDER_TOLERANCE
+    frame = [on_row(upper, across=2.0), on_row(lower, across=6.0)]
+    result = run(stage, frame, frame)
+    assert result.occluder_row == upper
+    assert bottoms(result.continuations) == [upper, upper]
+
+
+def test_an_edge_in_exactly_the_minimum_fraction_of_frames_counts(
+    stage: PlayerDetector,
+) -> None:
+    frames = int(round(1 / OCCLUDER_FRACTION)) * 2
+    on_edge = int(frames * OCCLUDER_FRACTION)
+    result = run(stage, *([board()] * on_edge + [[]] * (frames - on_edge)))
+    assert result.occluder_row == EDGE_ROW
+
+
+def test_an_edge_in_fewer_than_the_minimum_fraction_of_frames_does_not(
+    stage: PlayerDetector,
+) -> None:
+    """The empty frames count: the fraction is of every frame given, not of the
+    frames that happened to hold a box past the margin."""
+    frames = int(round(1 / OCCLUDER_FRACTION)) * 2
+    on_edge = int(frames * OCCLUDER_FRACTION) - 1
+    result = run(stage, *([board()] * on_edge + [[]] * (frames - on_edge)))
+    assert result.occluder_row is None
+    assert result.continuations == ()
+    assert result.rejected_off_court == 2 * on_edge
+
+
+def test_a_spread_out_crowd_yields_no_edge(stage: PlayerDetector) -> None:
+    """Each frame's spectators end on rows further apart than the tolerance."""
+    frames = [
+        [on_row(row_for(OCCLUDER_ALONG + 2.0 * (frame * 2 + seat)), across=1.0 + seat)
+         for seat in range(2)]
+        for frame in range(4)
+    ]
+    result = run(stage, *frames)
+    assert result.occluder_row is None
+    assert result.continuations == ()
+    assert result.rejected_off_court == 8
+
+
+def test_a_box_just_outside_the_tolerance_is_not_a_continuation(
+    stage: PlayerDetector,
+) -> None:
+    """Two calls: together, the row between the two boxes would gather the most
+    boxes and become the edge, which is the tie-break doing its job."""
+    inside = on_row(EDGE_ROW + OCCLUDER_TOLERANCE, across=5.0)
+    outside = on_row(EDGE_ROW + OCCLUDER_TOLERANCE + 1.0, across=6.0)
+    with_inside = run(stage, board() + [inside], board(), board())
+    with_outside = run(stage, board() + [outside], board(), board())
+
+    assert with_inside.occluder_row == with_outside.occluder_row == EDGE_ROW
+    assert inside[0] in [c.box for c in with_inside.continuations], "the tolerance is inclusive"
+    assert outside[0] not in [c.box for c in with_outside.continuations]
+    assert with_inside.rejected_off_court == 0
+    assert with_outside.rejected_off_court == 1
+
+
+def test_a_box_on_the_edge_row_wide_of_the_court_is_not_a_continuation(
+    stage: PlayerDetector,
+) -> None:
+    """Past the far margin but outside the width: the stands beside the court."""
+    wide = on_row(EDGE_ROW, across=COURT.width + COURT_MARGIN + 0.5)
+    result = run(stage, board() + [wide], board())
+    assert result.occluder_row == EDGE_ROW
+    assert wide[0] not in [c.box for c in result.continuations]
+    assert result.rejected_off_court == 1
+
+
+def test_a_box_on_the_edge_row_past_a_side_or_near_margin_is_not_a_continuation(
+    stage: PlayerDetector,
+) -> None:
+    """Under the sheared transform the edge row also crosses the free zone."""
+    pile = [person_at(100.0 + 20.0 * seat, EDGE_ROW, height=120.0) for seat in range(2)]
+    past_near = person_at(1000.0, EDGE_ROW, height=200.0)
+    past_side = person_at(1350.0, EDGE_ROW, height=200.0)
+    for box, _ in pile:
+        assert project(SHEARED, box.x + box.width / 2, EDGE_ROW).y > COURT.length + FAR_MARGIN
+    near = project(SHEARED, past_near[0].x + 30.0, EDGE_ROW)
+    side = project(SHEARED, past_side[0].x + 30.0, EDGE_ROW)
+    assert 0.0 <= near.x <= COURT.width and near.y < -COURT_MARGIN
+    assert side.x > COURT.width + COURT_MARGIN
+
+    result = run_with(stage, SHEARED, pile + [past_near, past_side], pile)
+    assert result.occluder_row == EDGE_ROW
+    boxes = [c.box for c in result.continuations]
+    assert past_near[0] not in boxes and past_side[0] not in boxes
+    assert len(boxes) == 4
+    assert result.rejected_off_court == 2
+
+
+def test_a_box_on_the_edge_row_within_the_far_margin_is_an_ordinary_detection(
+    stage: PlayerDetector,
+) -> None:
+    pile = [person_at(100.0 + 20.0 * seat, EDGE_ROW, height=120.0) for seat in range(2)]
+    player = person_at(600.0, EDGE_ROW, height=200.0)
+    short = person_at(700.0, EDGE_ROW, height=100.0)
+    for box, _ in (player, short):
+        placed = project(SHEARED, box.x + box.width / 2, EDGE_ROW)
+        assert 0.0 <= placed.y <= COURT.length and 0.0 <= placed.x <= COURT.width
+
+    result = run_with(stage, SHEARED, pile + [player, short], pile)
+    assert result.occluder_row == EDGE_ROW
+    assert [d.box for d in result.detections] == [player[0]]
+    assert result.rejected_short == 1
+    boxes = [c.box for c in result.continuations]
+    assert player[0] not in boxes and short[0] not in boxes
+
+
+def test_a_box_under_the_confidence_threshold_on_the_edge_is_not_a_continuation(
+    stage: PlayerDetector,
+) -> None:
+    """Dropped before it was placed, so it was never dropped for its position."""
+    faint = on_row(EDGE_ROW, across=5.0, confidence=0.05)
+    result = run(stage, board() + [faint], board())
+    assert faint[0] not in [c.box for c in result.continuations]
+
+
+def test_the_kept_detections_are_identical_with_and_without_a_pile_up(
+    stage: PlayerDetector,
+) -> None:
+    players = [court_person(4.5, 9.0), court_person(2.0, 3.0), court_person(7.0, 20.0)]
+    others = [crowd(), court_person(4.5, 9.0, height=100.0)]
+    server = on_row(EDGE_ROW + 1.0, height=250.0)
+
+    without = run(stage, players + others, players + others, players)
+    pile_up = run(
+        stage,
+        players + others + board(),
+        players + others + board() + [server],
+        players + board(),
+    )
+    assert pile_up.continuations, "the pile-up must actually produce continuations"
+    assert pile_up.detections == without.detections
+    assert pile_up.rejected_short == without.rejected_short
+    assert pile_up.rejected_off_court == without.rejected_off_court
+
+
+def test_the_edge_is_found_per_call_not_remembered(stage: PlayerDetector) -> None:
+    other = row_for(OCCLUDER_ALONG + 4.0)
+    assert run(stage, board(), board()).occluder_row == EDGE_ROW
+    assert run(stage, board(row=other), board(row=other)).occluder_row == other
+    assert run(stage, [crowd()], [crowd()]).occluder_row is None
+
+
+def test_the_summary_reports_continuations_and_the_occluder_row(
+    stage: PlayerDetector,
+) -> None:
+    from src.detect.cli import describe
+
+    result = run(stage, board() + [court_person(4.5, 9.0)], board(per_frame=3))
+    summary = describe(result)
+    assert summary["continuations"] == len(result.continuations) == 5
+    assert summary["occluderRow"] == EDGE_ROW
+    assert summary["kept"] == 1
+    assert describe(DetectionResult())["continuations"] == 0
+    assert describe(DetectionResult())["occluderRow"] is None
+
+
 #A point the transform cannot place
 
 
@@ -441,7 +825,7 @@ def test_the_reasons_add_up(stage: PlayerDetector) -> None:
         stage,
         [
             court_person(4.5, 9.0),
-            court_person(4.5, 40.0),
+            crowd(),
             court_person(4.5, 9.0, height=100.0),
             court_person(4.5, 9.0, confidence=0.05),
         ],
@@ -454,7 +838,7 @@ def test_the_reasons_add_up(stage: PlayerDetector) -> None:
 
 
 def test_the_notes_name_the_crowd(stage: PlayerDetector) -> None:
-    result = run(stage, [court_person(4.5, 40.0), court_person(4.5, 9.0)])
+    result = run(stage, [crowd(), court_person(4.5, 9.0)])
     assert "off the court" in " ".join(result.notes)
 
 

@@ -51,6 +51,32 @@ A gate also fails the right way. A colour read through an overlapping body can
 refuse a genuine match, which leaves a gap, and a long enough gap closes the
 track: a visible break, where a swap is silent.
 
+Continuations extend a track; they never start one
+--------------------------------------------------
+FR-2 returns, apart from its detections, boxes cut off by a board behind the
+far baseline: on rally_0011 the airborne server's box ends at the board's top
+edge, among seated spectators whose boxes end on the same row. One frame cannot
+tell them apart; a track can. So after a frame's detections are matched, a
+live track still unmatched in that frame may take one of the frame's
+continuations, through the same reach and colour gates and the same optimal
+assignment, provided its last detection stood behind the far baseline: a person
+the board cuts off was behind it when last seen whole. A continuation left over
+is discarded, and none starts a track. A track closes
+``track.max_missing_seconds`` after its last detection, not its last
+continuation, so a continuation carries a track and never keeps one alive.
+
+Both rules were learnt the hard way on rally_0011. Without them 38 tracks took
+5263 continuations, none of them last seen behind the far baseline: a track
+missing a few frames reaches a seated spectator's cut-off box, and a spectator,
+being one in every frame, then kept it alive to the end of the clip. The
+libero's track took 302, and FR-8's far-team colour moved from (-5, 31) to
+(-1, -5).
+
+A continuation's colour does not enter the track's reference: its torso band
+reads shoulders and head, and letting it in would walk the reference, the slow
+swap the reference exists to prevent. Its court position is the board's edge,
+not a foot, and its observation is flagged ``continuation``.
+
 What it deliberately does not do
 --------------------------------
 It does not assign teams or sides; that is FR-8, which clusters the same colours
@@ -71,7 +97,8 @@ from dataclasses import dataclass
 from statistics import median
 from typing import Any, Mapping, Optional, Protocol, Sequence
 
-from src.dataset.schema import Point, Rect
+from src.courtmodel.model import CourtModel
+from src.dataset.schema import CourtSide, Point, Rect
 from src.track.assignment import solve_assignment
 
 CONFIG_KEY_MAX_SPEED = "track.max_speed_box_heights_per_second"
@@ -124,13 +151,18 @@ class DetectionLike(Protocol):
 @dataclass(frozen=True)
 class TrackedObservation:
     """One player, in one frame: where the box was, where the feet stood, and
-    the torso colour the match was checked against."""
+    the torso colour the match was checked against.
+
+    ``continuation`` marks a box FR-2 found cut off by an occluding edge: its
+    court position is the edge, not the feet.
+    """
 
     frame_index: int
     timestamp: float
     box: Rect
     court_position: Point
     appearance: tuple[float, ...]
+    continuation: bool = False
 
     @property
     def centre(self) -> Point:
@@ -207,6 +239,7 @@ class TrackingResult:
     discarded_observations: int = 0
     closed_stale: int = 0
     colour_refusals: int = 0
+    continuations_used: int = 0
     worst_margin: float = 0.0
     worst_margin_frame: Optional[int] = None
     median_margin: float = 0.0
@@ -241,24 +274,43 @@ class _Building:
         """Return the most recent observation."""
         return self.observations[-1]
 
+    @property
+    def last_detected(self) -> TrackedObservation:
+        """Return the most recent observation that was a detection.
+
+        A track always starts from a detection, so there is one.
+        """
+        return next(o for o in reversed(self.observations) if not o.continuation)
+
+    def detected(self) -> int:
+        """Return how many observations were detections, not continuations.
+
+        What confirms a track: continuations extend one and never make one.
+        """
+        return sum(1 for observation in self.observations if not observation.continuation)
+
     def reference_colour(self) -> tuple[float, ...]:
         """Return the per-axis median of every colour this track was matched with.
 
         Over the whole track, not a recent window: a window would let a run of
         readings through an overlapping body walk the reference toward the
-        other team, which is the swap again, only slower.
+        other team, which is the swap again, only slower. Continuations are left
+        out for the same reason; a track always starts from a detection, so
+        there is one to take the median of.
         """
+        whole = [o for o in self.observations if not o.continuation]
         return tuple(
-            float(median(observation.appearance[axis] for observation in self.observations))
-            for axis in range(len(self.last.appearance))
+            float(median(observation.appearance[axis] for observation in whole))
+            for axis in range(len(whole[0].appearance))
         )
 
 
 class PlayerTracker:
     """Join per-frame detections into one track per player (FR-5)."""
 
-    def __init__(self, config: ConfigLike) -> None:
+    def __init__(self, config: ConfigLike, court: Optional[CourtModel] = None) -> None:
         """Read and validate every threshold, so an unset key fails here."""
+        self._court = CourtModel() if court is None else court
         self._max_speed = self._read_number(config, CONFIG_KEY_MAX_SPEED)
         self._max_missing = self._read_number(config, CONFIG_KEY_MAX_MISSING)
         self._min_confirm = self._read_count(config, CONFIG_KEY_MIN_CONFIRM)
@@ -288,6 +340,7 @@ class PlayerTracker:
         self,
         detections: Sequence[DetectionLike],
         timestamps: Mapping[int, float],
+        continuations: Sequence[DetectionLike] = (),
     ) -> TrackingResult:
         """Join detections into tracks.
 
@@ -302,12 +355,20 @@ class PlayerTracker:
         a box with no height, or colours that are empty, not finite, or not all
         the same length. Footage in which nobody is tracked comes back as an
         empty result with a note.
+
+        ``continuations`` are FR-2's boxes cut off by an occluding edge. Each
+        may only extend a live track left unmatched in its frame, and is
+        validated as a detection is.
         """
-        frames = self._validate(detections, timestamps)
+        frames = self._validate(list(detections) + list(continuations), timestamps)
 
         by_frame: dict[int, list[DetectionLike]] = {index: [] for index, _ in frames}
         for detection in detections:
             by_frame[detection.frame_index].append(detection)
+        cut_by_frame: dict[int, list[DetectionLike]] = {index: [] for index, _ in frames}
+        for continuation in continuations:
+            cut_by_frame[continuation.frame_index].append(continuation)
+        continuations_used = 0
 
         live: list[_Building] = []
         finished: list[_Building] = []
@@ -323,7 +384,7 @@ class PlayerTracker:
             # is allowed a step several box heights wide and adopts a stranger.
             still_live = []
             for building in live:
-                if time - building.last.timestamp > self._max_missing:
+                if time - building.last_detected.timestamp > self._max_missing:
                     finished.append(building)
                     closed_stale += 1
                 else:
@@ -342,6 +403,12 @@ class PlayerTracker:
             ]
             if not found:
                 empty_frames += 1
+                taken, cut_margins, refused = self._extend(
+                    live, cut_by_frame[frame_index], frame_index, time
+                )
+                continuations_used += taken
+                margins.extend((margin, frame_index) for margin in cut_margins)
+                colour_refusals += refused
                 continue
 
             matches, frame_margins, refused = self._match(live, found, time)
@@ -353,9 +420,19 @@ class PlayerTracker:
                 building = live[row]
                 building.observations.append(found[column])
                 matched_detections.add(column)
-                if building.track_id is None and len(building.observations) >= self._min_confirm:
+                if building.track_id is None and building.detected() >= self._min_confirm:
                     building.track_id = next_id
                     next_id += 1
+
+            # Continuations go only to tracks this frame's detections left
+            # unmatched, and before new tracks are opened, so a new track is
+            # never offered one.
+            taken, cut_margins, refused = self._extend(
+                live, cut_by_frame[frame_index], frame_index, time
+            )
+            continuations_used += taken
+            margins.extend((margin, frame_index) for margin in cut_margins)
+            colour_refusals += refused
 
             for column, observation in enumerate(found):
                 if column in matched_detections:
@@ -390,6 +467,7 @@ class PlayerTracker:
             discarded_observations=sum(len(building.observations) for building in discarded),
             closed_stale=closed_stale,
             colour_refusals=colour_refusals,
+            continuations_used=continuations_used,
             worst_margin=worst,
             worst_margin_frame=worst_frame,
             median_margin=middle,
@@ -397,8 +475,57 @@ class PlayerTracker:
             notes=self._notes(
                 frames, detections, tracks, discarded, empty_frames,
                 closed_stale, colour_refusals, worst, worst_frame, middle,
+            )
+            + (
+                (
+                    f"{continuations_used} of {len(continuations)} continuations "
+                    f"extended a track a detection had started; the rest were "
+                    f"dropped, as a continuation never starts one",
+                )
+                if continuations
+                else ()
             ),
         )
+
+    def _extend(
+        self,
+        live: Sequence[_Building],
+        cut: Sequence[DetectionLike],
+        frame_index: int,
+        time: float,
+    ) -> tuple[int, list[float], int]:
+        """Extend live tracks unmatched in this frame with its continuations.
+
+        The same gates and assignment as for detections; a continuation left
+        over is dropped. Returns how many were taken, their match margins and
+        how many pairs colour refused: a continuation won in a close tie is as
+        doubtful as a detection, so it caps the confidence the same way.
+        """
+        waiting = [
+            building
+            for building in live
+            if building.last.frame_index != frame_index
+            and self._court.is_behind_baseline(
+                building.last_detected.court_position, CourtSide.FAR
+            )
+        ]
+        if not cut or not waiting:
+            return 0, [], 0
+        offered = [
+            TrackedObservation(
+                frame_index=frame_index,
+                timestamp=time,
+                box=item.box,
+                court_position=item.court_position,
+                appearance=tuple(float(value) for value in item.appearance),
+                continuation=True,
+            )
+            for item in cut
+        ]
+        pairs, margins, refused = self._match(waiting, offered, time)
+        for row, column in pairs:
+            waiting[row].observations.append(offered[column])
+        return len(pairs), margins, refused
 
     def _match(
         self, live: Sequence[_Building], found: Sequence[TrackedObservation], time: float

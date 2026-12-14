@@ -20,6 +20,8 @@ Four corners and eight unknowns means the residual is zero by construction. It m
 
 So confidence is the agreement of the lines held out of the fit. A calibration with no check available scores zero and says so: nothing can contradict it, and that is not the same as it being right.
 
+FR-4's confidence gates and does not cap (2026-12-14). At zero — FR-4 refused a labelling that changed with the frames sampled, or had a single frame — the result is unresolved and nothing is fitted. Any other value is not used: it was 1 − residual/tolerance in pixels, and capping by it made rally_0011's calibration, checked to 0.03–0.11 m, score 0.25. On every wrong court the earlier FR-4 produced on rally_0001 and rally_0011, the held-out lines alone missed by 1.3 m or more, against 0.10 m at most on the correct ones.
+
 Gates before the solve
 
 Each of these describes an arrangement the solver accepts while mapping the court wrongly, so none of them can be left to the residual:

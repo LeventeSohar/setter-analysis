@@ -24,8 +24,10 @@ chat (see section 9).
 > Then FR-29, serve contact from the server's jump: `src/serve/`,
 > `tests/test_serve.py`, schema 0.3.0, `detector.far_margin_metres` on FR-2,
 > two `serve.*` keys, and FR-10's back-row runner veto. This used to say all of it
-> was uncommitted. **Uncommitted since:** the veto's own key,
-> `setter.min_runner_close_metres`. The counts in section 2 include it and were
+> was uncommitted. Then `1c3ae61`, 2026-12-14, also without the trailer: the
+> veto's own key, FR-4's labelling fixes for rally_0011, the split-sample
+> refusal and FR-4's key validation. **Uncommitted since:** FR-6/7 taking FR-4's
+> confidence as a gate, not a cap. The counts in section 2 include it and were
 > copied from pytest run on the working copy.
 
 > **Supervisor meeting 2026-11-30.** Player identification was re-specified:
@@ -77,10 +79,13 @@ convergence window is now split at it. **Next, decided 2026-12-12: a second
 clip with a back-row setter** (slot 1, 5 or 6), supplied by the developer;
 nothing in FR-10's back-row path has run on footage. **rally_0011 arrived
 2026-12-14** (1006 frames decoded of 1111 in the header; cuts at frames 15 and
-975, so the rally is 16-974; #11 appears to set from slot 1 by eye) . FR-4 now
-labels its court correctly (checked on the overlay; held-out lines land
-0.03-0.11 m off), but FR-6/7 refuses it at confidence 0.25 against 0.5,
-FR-4's fit-agreement cap (section 7).
+975, so the rally is 16-974; #11 appears to set from slot 1 by eye). FR-4 labels its
+court correctly and FR-6/7 resolves it at 0.78-0.79 across four samplings
+(held-out lines 0.03-0.11 m off), since FR-6/7 stopped taking FR-4's
+confidence as a cap on 2026-12-14. **The chain then stops on four things
+(section 7):** FR-29 cannot see the server, FR-8 leaves #24 without a team,
+FR-9's earliest still window is not the formation at serve contact, and FR-5
+swaps #11 and #17. By eye: serve contact about frames 142-146, #11 sets at 207-210; the developer states rotation 6, setter #11 in slot 6.
 
 The goal behind the goal is still a training set. Four things stand between here
 and analysing a set direction, and only the first is the stage chain:
@@ -220,21 +225,24 @@ src/
     __init__.py      exports the stage and its vocabulary, never the model
     __main__.py      `python -m src.detect`
     detector.py      PlayerDetector + Detection + DetectionResult
-                     + Detector Protocol + ConfigLike + DetectError      351
+                     + Detector Protocol + ConfigLike + DetectError;
+                     continuations cut off at an occluding edge          461
     yolo.py          YoloDetector — a YOLO seam                          113
     images.py        load_frames + FrameError — a cv2 seam                50
-    cli.py           main + describe; the composition root               132
+    cli.py           main + describe; the composition root               134
     README.md                                                             76
   track/             DONE — PlayerTracker (FR-5), rebuilt 2026-12-10
     __init__.py      exports the stage and its vocabulary                 21
     __main__.py      `python -m src.track`                                 5
     tracker.py       PlayerTracker + Track + TrackedObservation
                      + TrackingResult + DetectionLike + ConfigLike
-                     + TrackError; refuses a match on torso colour       668
+                     + TrackError; refuses a match on torso colour;
+                     extends tracks with FR-2's continuations            795
     assignment.py    solve_assignment — Hungarian, pure Python           123
     appearance.py    TorsoColour — a cv2 seam, torso CIELAB (a*, b*)     133
-    cli.py           main + describe + read_detections; composition root 157
-    README.md                                                             86
+    cli.py           main + describe + read_detections + read_continuations;
+                     composition root                                    193
+    README.md                                                             88
   rotation/          DONE — RotationClassifier (FR-9), extended 2026-12-11
     __init__.py      exports the stage and its vocabulary                 19
     __main__.py      `python -m src.rotation`                              5
@@ -270,7 +278,7 @@ src/
     README.md                                                             69
   runner/            RallyAnalysis — not created
 config/
-  default.yaml       46 tunable values, 4 of them null
+  default.yaml       49 tunable values, 4 of them null
 data/                gitignored (`/data/`); footage referenced by path, never
   clips/             hardcoded — clip paths come from CLI or config
   frames/            20 extracted stills, every 22 frames
@@ -286,16 +294,16 @@ tests/                               tests  lines
   test_courtmodel.py                   241    615
   test_serve_receive_fixture.py        229    711
   test_rotation.py                     217   1447
-  test_track.py                        199   1415
+  test_track.py                        246   2022
   test_setter.py                       293   2261
   test_rotation_fixture.py             154    338
   test_teams.py                        103    957
-  test_config.py                       105    456
-  test_court.py                        280   1616
-  test_calibration.py                   79    870
+  test_config.py                       108    459
+  test_court.py                        316   1822
+  test_calibration.py                   99   1051
   test_clip.py                          61    535
   test_serve.py                         71    762
-  test_detect.py                        55    479
+  test_detect.py                        90    863
   test_conventions.py                   53    592
   test_notation.py                      28     78
   test_dataset.py                       40    430
@@ -319,7 +327,7 @@ requirements.txt     the partial pip freeze — iniconfig, packaging, pluggy,
                      2026-12-10. See section 7
 ```
 
-**2219 tests, all passing.** Without OpenCV: **2135 pass and 84 skip, no
+**2360 tests, all passing.** Without OpenCV: **2276 pass and 84 skip, no
 failures and no collection errors** — checked by uninstalling it, not by reading
 the code. Both runs in `.venv`, now a native arm64 Python 3.12.
 
@@ -491,7 +499,7 @@ including `calibrated`, `courtLines`, `rotation` and `serveContact`; exit 0 read
 
 ## 5. Config keys
 
-All 46 tunable values resolve from `config/default.yaml` (NFR-R4). No numeric
+All 49 tunable values resolve from `config/default.yaml` (NFR-R4). No numeric
 literals in stage code. The loader is `src/config`.
 
 A key set to `null` is declared but not set: reading it raises
@@ -514,6 +522,7 @@ namespace is detection tuning, not geometry.
 | `court.min_cross_line_coverage_fraction` | CourtDetector | 0.8 |
 | `court.max_cross_line_overhang_fraction` | CourtDetector | 0.05 |
 | `court.max_sample_disagreement_pixels` | CourtDetector | 5.0 |
+| `court.side_line_band_margin_pixels` | CourtDetector | 10.0 |
 | `court.canny_low` | HoughLineDetector | 60 |
 | `court.canny_high` | HoughLineDetector | 180 |
 | `court.hough_threshold` | HoughLineDetector | 80 |
@@ -525,6 +534,8 @@ namespace is detection tuning, not geometry.
 | `detector.min_box_height_pixels` | PlayerDetector | 150 |
 | `detector.court_margin_metres` | PlayerDetector | 2.0 |
 | `detector.far_margin_metres` | PlayerDetector | 8.0 |
+| `detector.occluder_row_tolerance_pixels` | PlayerDetector | 5.0 |
+| `detector.min_occluder_frame_fraction` | PlayerDetector | 0.5 |
 | `detector.crop_margin` | PlayerDetector | not set |
 | `track.max_speed_box_heights_per_second` | PlayerTracker | 8.0 |
 | `track.min_confirm_observations` | PlayerTracker | 3 |
@@ -550,7 +561,7 @@ namespace is detection tuning, not geometry.
 | `serve.min_jump_box_heights` | ServeDetector | 0.15 |
 | `serve.standing_window_seconds` | ServeDetector | 1.0 |
 
-`python -m src.config` prints this from the file: **46 keys declared, 4 not
+`python -m src.config` prints this from the file: **49 keys declared, 4 not
 set.** `tests/test_config.py` pins the table and derives both counts from it, so
 a key added without updating the table fails rather than drifting.
 
@@ -755,7 +766,7 @@ used to say FR-2's output went to FR-5 with no conversion at all.)
 | **Side lines are clustered apart by which way they lean** | rho discards the leaning, so a mirror-image fragment with the same rho joined rally_0011's left sideline and the line joining their furthest endpoints ran through a player at -32 degrees, against -55 for the real line. 2026-12-14 |
 | **A cross line must span the court between the side lines** | `court.min_cross_line_coverage_fraction` and `court.max_cross_line_overhang_fraction`, 2026-12-14. A camera fit alone was fooled on rally_0011: with about 14 horizontals in the band some wrong set of four or five fits one camera by chance, and did at higher confidence than the true court. Measured on both clips: court lines cover 0.99+ of the width and overhang at most 0.012 (the smaller side); floor arrows cover 0.24-0.53; the net and banner overhang 0.16+. One-sided overhang is allowed for section 7's line extending past its corner |
 | **FR-4 refuses a labelling that changes with the frames sampled** | decided by the developer 2026-12-14. The frames are labelled whole and as even and odd halves; a line either half misses, adds, or places more than `court.merge_tolerance_pixels` off (at the frame's centre) makes the detection unresolved, confidence zero, lines kept. The tolerance became its own key, `court.max_sample_disagreement_pixels` (5.0), the same day, by the developer's decision for single responsibility: correct labellings of both clips stay within 1.8 px, every wrong one has a line 13.7 px or more away. With the span check turned off it refused all 14 wrong labellings across tolerances 6-14 and samplings of both clips, and two correct ones; with it on, none. One frame scores zero, as FR-6/7 scores a calibration with nothing held out |
-| `court.merge_tolerance_pixels` 14 -> 10 | rally_0011's far baseline (row 304) merged into the net's edge (centre 289) at 14. Every sampling of both clips labels correctly from 6 to 12. The split-sample check has its own key. It still has a second use, older than this change: it widens the side-line band that bounds the horizontals (found by the test-author 2026-12-14; this row first said it only clusters fragments) |
+| `court.merge_tolerance_pixels` 14 -> 10 | rally_0011's far baseline (row 304) merged into the net's edge (centre 289) at 14. Every sampling of both clips labels correctly from 6 to 12. It only clusters fragments now: the split-sample check and the side-line band each have their own key (`court.max_sample_disagreement_pixels`, `court.side_line_band_margin_pixels`), both by the developer's decision 2026-12-14 for single responsibility. The band margin keeps the 10 px it had: court lines sit 8 px or more inside the band on both clips, and the net and banner 6-10 px outside it pass and are refused by the span check |
 | Line length is checked on the reassembled extent, never on a fragment | filtered per fragment, real sidelines were discarded at 124-176 px against a 192 px minimum while the real line was 466 px |
 | A candidate line is represented by the segment joining its two furthest endpoints | FR-6/7 intersects these for corners |
 | FR-4 confidence is the smallest of coverage, weakest frame support, and fit agreement | the three ways the answer can be wrong |
@@ -771,6 +782,7 @@ used to say FR-2's output went to FR-5 with no conversion at all.)
 | **Three gates run before the solver** | lines must cross; corners must be convex in order; the near baseline must span more pixels than the far. A bow tie fits at machine precision and maps the court inside out |
 | **Inference is flagged, not priced** | any coefficient for how much worse inferred is would be a threshold with no measurement behind it |
 | No Hartley normalisation in the solver | measured: the direct solve returns the corners to 7e-15 m and round-trips to 1.8e-14 at image magnitudes |
+| **FR-4's confidence gates FR-6/7 and no longer caps it** | decided by the developer 2026-12-14. Zero (FR-4 refused, or one frame) is unresolved, nothing fitted; any other value is unused, so confidence is the held-out agreement alone. FR-4's pixel fit capped rally_0011, checked to 0.03-0.11 m, at 0.25. Measured before choosing: against all 11 wrong courts the earlier FR-4 produced on both clips, the held-out lines alone missed by 1.3-7.2 m (tolerance 0.5) and FR-6/7 refused every one; on the 3 correct ones they missed by 0.10 m at most. A wrong labelling can fit one camera along the court's depth but not the full homography. Out-of-range `detection_confidence` raises: it is wiring |
 | An unresolved calibration becomes `None`, not a `Calibration` | `Dataset.calibration` stays unset rather than carrying a transform nobody should use |
 
 **FR-2, 2026-12-10.**
@@ -783,6 +795,7 @@ used to say FR-2's output went to FR-5 with no conversion at all.)
 | **Position is filtered before height, though height is cheaper** | height alone rejects most of the crowd, but then the counts say "too short" about people whose real disqualification is the stands. Reordering moved 249/9 to 235/23 with the same 195 kept |
 | **FR-2 does not assign teams or sides** | splitting near from far is one comparison against `net_y`, but ball retrievers and referees walk onto the court and one frame yields seven near-side people. Only jersey colour tells those from players, and that is FR-8 |
 | `min_box_height` became `min_box_height_pixels` | to match the config's own `*_pixels` / `*_metres` convention, which is what tells a reader what a number means |
+| **A box cut off by a board behind the far baseline is a continuation, never a detection** | decided by the developer 2026-12-14. On rally_0011 the airborne server's box ends at the board's top edge (row 177-180), projecting 29 m out among seated spectators whose boxes end on the same row; one frame cannot tell them apart, a track can. FR-2 finds the edge per call (the bottom row past the far margin with boxes in the most frames, ties to the densest row) and returns such boxes in `continuations`, which FR-5 may use only to extend an existing track. `detections` are unchanged. Edge found at 176-177 on rally_0011 (server continuations at every detected frame 133-147, his raised hand at 139) and 209 on rally_0001 |
 
 **FR-5, 2026-12-10.**
 
@@ -897,10 +910,18 @@ used to say FR-2's output went to FR-5 with no conversion at all.)
 
 | Decision | Blocks | Note |
 |---|---|---|
-| **FR-4 confidence never reaches 1.0, and it caps FR-6/7** | every clip after the first | a perfect detection on rally_0001 scores 0.569, because fit agreement is `1 - residual/tolerance` and the court fits at 1.078 px against a 2.5 px tolerance. FR-6/7 takes the minimum, so a calibration **verified by eye to a few pixels reports 0.569** and clears `calibration.min_confidence: 0.5` by 0.07. **It happened on clip two, 2026-12-14**: rally_0011's court, labelled correctly and checked on the overlay, with held-out lines 0.03-0.11 m off, fits at 1.2-1.9 px and scores 0.25-0.58 across samplings, so FR-6/7 refuses it on three of four. Rows taken at the frame's centre column (the camera rolls slightly) only bring the residual to 1.1-1.4 px. At tolerance 10 rally_0001 scores 0.515, was 0.569. This stalls the corpus. This is on the critical path to everything in section 1's list |
 | **Nothing writes untracked `observations`** | the FR-2 → FR-5 handoff, FR-21 | schema 0.3.0 made `trackId` nullable (2026-12-12); FR-2's CLI still needs `--write`, and FR-5's CLI still reads a detections file |
 | **`setter.min_runner_close_metres` is measured on no run** | FR-10 | 0.5 sits above rally_0001's largest non-runner close, 0.22 m, and below the fixture runner's 3.90 m. No back-row run on footage yet; the back-row-setter clip is the test |
-| **`court.merge_tolerance_pixels` also widens the side-line band** | FR-4 | it clusters fragments and is the slack on the band the side lines span, so moving it moves which horizontals are rejected as off-court. Older than 2026-12-14. **Decided 2026-12-14 by the developer: the band slack gets its own key**; not yet built |
+| The band margin sits exactly on the measured net | FR-4 | `court.side_line_band_margin_pixels` 10.0 against the net 10 px outside the band on rally_0011; a net further out is refused by the band rather than the span check, with a different note. Accepted by the developer 2026-12-14 |
+| **FR-29 cannot see rally_0011's server** | FR-29, FR-10 on any clip framed like rally_0011 | found 2026-12-14. The server stands above the LED banner; once airborne (about frame 128) his legs are behind it, so YOLO's box ends at the banner's top edge (row about 178). That projects 29 m out, past `detector.far_margin_metres` (26 m), and the box is 87-119 px tall, under `detector.min_box_height_pixels` 150. FR-2 drops him twice over; his track 14 ends at frame 120 and FR-29 finds no jump. By eye: airborne 126-148, ball at the hand at 140. **Since 2026-12-14 FR-2 returns his cut-off boxes as continuations and FR-5 can extend a track with them, but his track still breaks at take-off on colour: standing he reads (-6, 18), airborne (-11, 44) to (-8, 47), and with his arm raised (frames 131, 139) (0, -5), 24-31 from his reference against `track.max_colour_distance` 20** |
+| **FR-8 leaves rally_0011's #24 without a team** | FR-9 on rally_0011 | found 2026-12-14. Near-team tracks spread along a* from (12, 12) to (62, 13) on this clip; #24's track 5 reads (62, 13), 26.0 from the near colour (36, 12) against `teams.max_colour_distance` 25, and 69 from the far colour. With five teamed receivers FR-9 finds no window of six. An absolute radius cannot see that the nearest team is unambiguous |
+| **FR-9's earliest still window is not the formation at serve contact** | FR-9, FR-10 | found 2026-12-14 on rally_0011. The receivers stand still from frame 16 to about 95, then rearrange before contact: #24 runs from right-front to left-front (frames 100-125). FR-9 takes frames 16-45 and slots #11 front-left (slot 4); at frame 136 he stands mid-net with #24 to his left and #17 to his right. Anchoring the window at FR-29's contact needs FR-29 to see the serve |
+| **FR-5 swaps #11 and #17 on rally_0011** | FR-9, FR-10 | between frames 45 and 118 tracks 6 and 7 exchange the two players, both USA, so the colour gate cannot stop it (section 7's "swaps within a team"). #11's track used by FR-9 ends at frame 130, so FR-10 cannot see him after contact |
+| **rally_0011 is rotation 6: #11 sets from slot 6, the libero in slot 5** | validating FR-9 and FR-10 | stated by the developer 2026-12-14, overruling this file's first reading (#11 front-row by the overlap rule at frame 136). By `CourtModel.roles_by_slot(6)`: setter 6, libero 5, outsides 1 and 4, opposite 3, middle 2. Serve contact is about frames 142-146 by the ball's flight (dig at 154-156). The still stance FR-9 takes (16-95) is the wait before the whistle, which need not be legal; the team moves into its formation at 100-130. Even in the still stance FR-9's best labelling puts the libero in slot 6 (rotations 1 or 4 only), where the rotation-6 labelling has front-row #1 about 0.1 m behind the libero, a margin within measurement error: FR-9 prefers the wide-margin labelling and real formations sit on the line |
+| A lone still spectator can be FR-2's occluding edge | FR-2, FR-5 | the camera is static, so a seated spectator past the far margin is on one row in every frame and can be an edge by himself (found by the test-author 2026-12-14). His boxes become continuations, which FR-5 must never start a track from; on both clips the board's pile-up wins. Accepted by the developer 2026-12-14: no minimum |
+| Boxes wide of the court never set FR-2's edge | FR-2 | only boxes within the court's width count toward the occluding edge, though the board runs wider. Kept that way by the developer's decision 2026-12-14 |
+| `discarded_observations` now includes continuations | FR-5 | a discarded track's continuations are counted with its detections, so the note "every one of N detections stayed unconfirmed" can under-report. Found by the test-author 2026-12-14 |
+| FR-5's validation messages call a continuation "a detection" | FR-5 | the shared validator's wording; a message naming the continuation would point to the right input |
 | A libero fragment FR-8 did not mark LIBERO still vetoes | FR-10 | the skip goes by role. Asserted by a test, accepted by the developer 2026-12-14 |
 | **FR-10's "before" has no time limit** | FR-10 | it runs from the formation's first frame to contact, so a clip that opens on a walk-in puts the walk into the start median. Accepted by the developer 2026-12-12 until a second clip shows it |
 | **A jumpless serve is not handled** | FR-29, any clip with a standing float serve | reports unresolved by decision, accepted 2026-12-12 until a clip with one exists; FR-10 then falls back to the window from the formation's first frame. The hand's highest point while behind the baseline is the candidate method, unmeasured |
@@ -916,7 +937,7 @@ used to say FR-2's output went to FR-5 with no conversion at all.)
 | **FR-5 reports confidence but nothing acts on it** | FR-21 | exit code 0 means some track survived, not that the tracks are trustworthy: the stills run exits 0 at confidence 0.0. FR-6/7 has `calibration.min_confidence`; FR-5 has no equivalent. Better set once in the runner for every stage than copied into each |
 | **FR-3, ball detection, deferred** | the set contact moment | YOLO's `sports ball` class finds zero to one per frame across the 20 stills. Nothing in section 13 uses the ball, but RQ1 names ball tracking explicitly and the contact moment has to come from somewhere |
 | **`requirements.txt` declares neither OpenCV nor ultralytics** | a fresh clone, the examiner | the file holds a partial pip freeze — `iniconfig`, `packaging`, `pluggy`, `Pygments`, `pytest` twice, `PyYAML`. A fresh clone can run the pure-Python tests and not FR-2 or FR-4. **Left as is by decision, 2026-12-10**; it stays open because the examiner will still hit it. The working set is in `.venv`: Python 3.12, torch 2.15.0, ultralytics 8.4.232, opencv-python 5.1.0, numpy 2.5.5, PyYAML, pytest |
-| **Commits `6e06ca5`, `cc032a2` and `42a7eab` have no `Co-Authored-By` trailer** | the methodology chapter, the supervisors' agent condition | `tests/test_track.py` in the first and `tests/test_teams.py` in the second were written by the test-author agent (Claude Opus 5.5), which CLAUDE.md requires the commit to record. `42a7eab` likewise holds `tests/test_rotation.py`, `test_setter.py`, `test_serve.py` and additions to four more, all by the test-author. All three are pushed, so amending means rewriting `main`. `AGENTS.md`'s usage log names each commit and the agent, which preserves the evidence without a rewrite. Three times now: worth deciding whether the trailer rule is kept, or replaced by the log |
+| **Commits `6e06ca5`, `cc032a2`, `42a7eab` and `1c3ae61` have no `Co-Authored-By` trailer** | the methodology chapter, the supervisors' agent condition | `tests/test_track.py` in the first and `tests/test_teams.py` in the second were written by the test-author agent (Claude Opus 5.5), which CLAUDE.md requires the commit to record. `42a7eab` likewise holds `tests/test_rotation.py`, `test_setter.py`, `test_serve.py` and additions to four more, all by the test-author. All three are pushed, so amending means rewriting `main`. `AGENTS.md`'s usage log names each commit and the agent, which preserves the evidence without a rewrite. `1c3ae61` holds `tests/test_court.py` and `tests/test_setter.py` changes by the test-author too. Four times now. **Decided 2026-12-14 by the developer: the trailer rule stays**; the log does not replace it |
 | **Model weights are not versioned** | reproducibility, the examiner | `yolov8m.pt` is 52 MB fetched from GitHub at first use, not in git and not pinned. `YoloDetector.describe()` reports the resolved path and size; pinning the ultralytics version in `requirements.txt` and recording a checksum is the rest |
 | **A detected line's extent can run past the corner it defines** | FR-6/7, FR-4 | on rally_0001 the right sideline spans `(1258,702)` to `(1090,244)`, 93 px beyond the far corner at `(1124,337)`. Harmless because corners come from infinite-line intersections and the extension is nearly collinear; a non-collinear one would rotate the sideline and move both corners with nothing reporting it |
 | **Frame decoding is duplicated per component** | nothing yet | `src/court/images.py` and `src/detect/images.py` are near-identical. Decoding knows nothing about courts or players; it is infrastructure, and it belongs in a shared component rather than copied into every stage that needs frames |
@@ -942,6 +963,11 @@ used to say FR-2's output went to FR-5 with no conversion at all.)
 | A track whose median is exactly on the net | FR-8 | gets side `None`: no side conflict check, left out of team colours, coverage and the libero search. Untested and unclaimed |
 
 Closed since the last revision:
+- **`court.merge_tolerance_pixels` widening the side-line band**: the band has
+  its own key, `court.side_line_band_margin_pixels`, since 2026-12-14.
+- **FR-4's confidence capping FR-6/7** (2026-12-14): FR-6/7's confidence is
+  its held-out agreement; FR-4's only gates at zero. rally_0011 resolves at
+  0.78-0.79, rally_0001 at 0.82 (was 0.515, capped by FR-4). See section 6.
 - **`court.*` keys accepting `true` and truncating floats**: every key FR-4 and
   its Hough seam read is validated as FR-9's are since 2026-12-14 — type
   (booleans refused), finite, range — raising `CourtError` naming the key.
@@ -1091,6 +1117,11 @@ being asked.
 | 2026-12-11 | **FR-9 serve-receive extension (section 13 stages C and D).** Earliest window of six still analysed tracks; 720 assignments scored against the overlap rule; runner-up reported. Main moved to `src/rotation/cli.py` with 0/1/2 exit codes; README written; two allow-list entries cleared. Config validation fixed after the test-author showed a NaN margin returned wrong slots as resolved. `tools/track_players.py --dataset` writes the **first real dataset file**, and `python -m src.rotation` resolves rally_0001 at confidence 0.40. `tests/test_rotation.py` rewritten by the test-author agent, 178 tests; 39 mutations all killed after two survivors were closed. 1 config key. **1449 tests passing** (1410 + 39 skipped without OpenCV), 37 config keys with 5 unset. Not committed. Section 2 had no `src/rotation` entry; added. |
 | 2026-12-11 | **Committed and pushed as `cc032a2`** by the developer: FR-8, the libero and floor-wiper decisions, and this file. Without the `Co-Authored-By` trailer; see section 7. Suite rerun on the commit: 1325 passed. |
 | 2026-12-14 | **Committed and pushed as `42a7eab`** by the developer: FR-9's serve-receive extension, FR-10 with the runner veto, FR-29, schema 0.3.0, FR-2's far margin. Without the `Co-Authored-By` trailer; see section 7. |
+| 2026-12-14 | **FR-5 extends tracks with FR-2's continuations**, by the developer's decision. First built offering them to any unmatched track: on rally_0011 38 tracks took 5263, none last seen behind the far baseline, a seated spectator keeping each alive to the end, and FR-8's far colour moved from (-5, 31) to (-1, -5). Two rules followed: only a track last *detected* behind the far baseline is offered one, and a track closes `track.max_missing_seconds` after its last detection. Then 24 are taken, 131 of 133 tracks are unchanged and FR-8's output is identical. Continuations never start or confirm a track, stay out of the reference colour, and their margins and colour refusals count like any match. **FR-29 still finds no serve**: the server's track is refused on colour at take-off (below). `tests/test_track.py` to 246 tests by the test-author agent. 15 mutations all killed after two survivors were closed. **2360 tests passing** (2276 + 84 skipped without OpenCV). Not committed. |
+| 2026-12-14 | **FR-2 returns boxes cut off by a board behind the far baseline as continuations**, by the developer's decision, for FR-29 on rally_0011. The occluding edge is found per call; 2 config keys (`detector.occluder_row_tolerance_pixels` 5.0, raised from a first 4.0 that lost the server's raised-hand frame 139 at 180.08 px; `detector.min_occluder_frame_fraction` 0.5). Detections unchanged. Edge 176-177 on rally_0011, 209 on rally_0001; the server is a continuation at every detected frame 133-147, checked on the frame. Also: test_calibration.py's malformed-check test asserts its messages (2 mutations killed). `tests/test_detect.py` to 90 tests by the test-author agent; it found a lone still spectator can be an edge by himself, which the guard's message denied (message corrected; open in section 7). 10 mutations: 9 killed, 1 equivalent. **2313 tests passing** (2229 + 84 skipped without OpenCV), 49 config keys with 4 unset. Not committed. FR-5 does not use continuations yet. |
+| 2026-12-14 | **The side-line band gets its own key, `court.side_line_band_margin_pixels`** (10.0, the value it had), by the developer's decision for single responsibility; `court.merge_tolerance_pixels` now only clusters fragments. No answer moved: rally_0011 0.776-0.794, rally_0001 0.820 through FR-6/7. `tests/test_court.py` to 316 tests by the test-author agent, which also rewrote `tests/test_calibration.py`'s stale module docstring. 8 mutations all killed. **2276 tests passing** (2192 + 84 skipped without OpenCV), 47 config keys with 4 unset. Not committed. Decided the same day: the `Co-Authored-By` trailer rule stays. |
+| 2026-12-14 | **FR-6/7's confidence is its held-out agreement; FR-4's only gates at zero**, by the developer's decision. Measured first: the held-out lines alone refused all 11 wrong courts the earlier FR-4 produced (worst line 1.3-7.2 m off) and accepted the 3 correct ones (0.10 m at most). rally_0011 now resolves at 0.78-0.79 on four samplings, rally_0001 at 0.82 (was 0.515). An out-of-range FR-4 confidence is a wiring error; the CLI exits 1 on it, 2 on zero. `tests/test_calibration.py` to 99 tests by the test-author agent. 6 mutations all killed. **2239 tests passing** (2155 + 84 skipped without OpenCV). Not committed. |
+| 2026-12-14 | **Committed as `1c3ae61`** by the developer: the runner key, FR-4's labelling fixes and split-sample refusal, FR-4's key validation. Without the `Co-Authored-By` trailer; see section 7. |
 | 2026-12-14 | **FR-4's split-sample tolerance gets its own key, and every FR-4 key is validated like FR-9's**, both by the developer's decision. `court.max_sample_disagreement_pixels` 5.0, between correct labellings (1.8 px at most) and wrong ones (13.7 px at least). `_read_number` in the detector and `_read_whole` in the Hough seam refuse booleans, non-numbers, non-finite values and (Hough) floats, naming the key. No labelling moved: rally_0011 and rally_0001 as before. `tests/test_court.py` to 280 tests by the test-author agent; it found `court.merge_tolerance_pixels` also widens the side-line band (section 7). 13 mutations, one survivor closed, all killed. **2219 tests passing** (2135 + 84 skipped without OpenCV; the 45 new Hough tests need it), 46 config keys with 4 unset. Not committed. |
 | 2026-12-14 | **FR-4 labels rally_0011's court**, which it had mislabelled while reporting resolved. Side lines clustered apart by leaning; a cross line must span the court between the side lines (2 keys); `court.merge_tolerance_pixels` 14 -> 10; and, by the developer's decision, a labelling the even or odd half of the frames does not reproduce is refused. All four samplings of rally_0011 and both of rally_0001 label correctly, checked on the overlay. FR-6/7 still refuses rally_0011 at FR-4's confidence 0.25 (section 7). `tests/test_court.py` to 120 tests by the test-author agent; it found an infinite overhang key switching the check off (fixed). 19 mutations all killed after two survivors were closed. **2058 tests passing** (2019 + 39 skipped without OpenCV), 45 config keys with 4 unset. Not committed. |
 | 2026-12-14 | **The runner veto gets its own key, `setter.min_runner_close_metres`** (0.5), by the developer's decision for single responsibility; `setter.ambiguity_margin` now only compares falls. No answer moved: rally_0001 still #11, rotation 2. `tests/test_setter.py` to 293 tests by the test-author agent, with a separate runner constant so the tests can tell the keys apart. 8 mutations all killed. **2020 tests passing** (1981 + 39 skipped without OpenCV), 43 config keys with 4 unset. Not committed. Section 2 still said every piece since `cc032a2` was uncommitted; corrected. |

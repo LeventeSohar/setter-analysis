@@ -94,7 +94,8 @@ Classification: `court.min_line_length_fraction`, `court.max_cross_angle_degrees
 `court.min_side_angle_degrees`, `court.merge_tolerance_pixels`,
 `court.min_frame_support`, `court.max_fit_residual_pixels`,
 `court.min_cross_line_coverage_fraction`, `court.max_cross_line_overhang_fraction`,
-`court.max_sample_disagreement_pixels`. Each is read as a finite number, never
+`court.max_sample_disagreement_pixels`, `court.side_line_band_margin_pixels` (how far outside
+the rows the side lines span a horizontal may still be considered). Each is read as a finite number, never
 a boolean, and a bad value raises `CourtError` naming the key.
 
 The OpenCV detector reads its own five: `court.canny_low`, `court.canny_high`,

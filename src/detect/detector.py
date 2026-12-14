@@ -33,6 +33,25 @@ FR-8 decide who is on a team.
 
 It also does not track. A detection here belongs to one frame and has no
 identity; FR-5 joins them.
+
+Continuations
+-------------
+Behind the far baseline an advertising board can hide a person's legs. On
+rally_0011 the server stands in front of it until he jumps; airborne, his box
+ends at the board's top edge, which projects 29 m out, past the far margin,
+where the first row of spectators is. One frame cannot tell him from the
+seated spectators beside him, whose boxes end on the same row. What separates
+them is that he was a kept detection a moment earlier.
+
+So a box dropped for lying beyond the far margin, whose bottom edge sits on the
+occluding edge and which lies within the court's width, is returned in
+``continuations`` instead of being discarded. It is never a detection: FR-5 may
+use one only to extend a track it already has, never to start one, and its
+court position is the board's edge, not a foot. The edge is found per call, not
+configured: the bottom row on which far-side boxes beyond the margin pile up,
+within ``detector.occluder_row_tolerance_pixels``, in at least
+``detector.min_occluder_frame_fraction`` of the frames. On rally_0011 that row
+is 177-178 in 98% of sampled frames; on rally_0001 it is 212 in all of them.
 """
 
 from __future__ import annotations
@@ -47,6 +66,8 @@ CONFIG_KEY_CONFIDENCE = "detector.confidence"
 CONFIG_KEY_MIN_BOX_HEIGHT = "detector.min_box_height_pixels"
 CONFIG_KEY_COURT_MARGIN = "detector.court_margin_metres"
 CONFIG_KEY_FAR_MARGIN = "detector.far_margin_metres"
+CONFIG_KEY_OCCLUDER_TOLERANCE = "detector.occluder_row_tolerance_pixels"
+CONFIG_KEY_OCCLUDER_FRACTION = "detector.min_occluder_frame_fraction"
 
 
 class DetectError(Exception):
@@ -101,12 +122,19 @@ class Detection:
 class DetectionResult:
     """Every detection kept, and an account of everything discarded.
 
+    ``continuations`` are boxes cut off by an occluding edge behind the far
+    baseline, at ``occluder_row``: never detections, only for extending a
+    track that already exists (see the module docstring). They are not counted
+    among the rejected.
+
     The counts are not decoration. A frame where the crowd was kept and a frame
     where the players were dropped both produce "ten detections", and only the
     reasons tell them apart.
     """
 
     detections: tuple[Detection, ...] = ()
+    continuations: tuple[Detection, ...] = ()
+    occluder_row: Optional[float] = None
     frame_count: int = 0
     people_found: int = 0
     rejected_short: int = 0
@@ -145,6 +173,12 @@ class PlayerDetector:
         self._min_box_height = self._read(config, CONFIG_KEY_MIN_BOX_HEIGHT, 0.0, None)
         self._court_margin = self._read(config, CONFIG_KEY_COURT_MARGIN, 0.0, None)
         self._far_margin = self._read(config, CONFIG_KEY_FAR_MARGIN, 0.0, None)
+        self._occluder_tolerance = self._read(config, CONFIG_KEY_OCCLUDER_TOLERANCE, 0.0, None)
+        self._occluder_fraction = self._read(config, CONFIG_KEY_OCCLUDER_FRACTION, 0.0, 1.0)
+        if self._occluder_fraction == 0.0:
+            raise DetectError(
+                f"{CONFIG_KEY_OCCLUDER_FRACTION} must be above 0, got 0"
+            )
 
     @property
     def court(self) -> CourtModel:
@@ -190,6 +224,7 @@ class PlayerDetector:
         engine = self._engine(detector)
 
         kept: list[Detection] = []
+        beyond: list[Detection] = []
         found = short = off_court = unplaceable = 0
 
         for index, image in zip(indices, images):
@@ -210,6 +245,15 @@ class PlayerDetector:
                     continue
                 if not self._on_court(position):
                     off_court += 1
+                    if self._beyond_far_margin(position):
+                        beyond.append(
+                            Detection(
+                                frame_index=index,
+                                box=box,
+                                confidence=confidence,
+                                court_position=position,
+                            )
+                        )
                     continue
                 if box.height < self._min_box_height:
                     short += 1
@@ -223,15 +267,69 @@ class PlayerDetector:
                     )
                 )
 
+        row = self._occluder_row(beyond, len(images))
+        continuations = (
+            ()
+            if row is None
+            else tuple(
+                d for d in beyond if abs(_bottom(d.box) - row) <= self._occluder_tolerance
+            )
+        )
+        off_court -= len(continuations)
+        notes = self._notes(len(images), found, short, off_court, unplaceable, kept)
+        if continuations:
+            notes += (
+                f"{len(continuations)} boxes beyond the far margin end on the "
+                f"occluding edge at row {row:.0f}, cut off by it; kept as "
+                f"continuations only, never as detections",
+            )
         return DetectionResult(
             detections=tuple(kept),
+            continuations=continuations,
+            occluder_row=row,
             frame_count=len(images),
             people_found=found,
             rejected_short=short,
             rejected_off_court=off_court,
             rejected_unplaceable=unplaceable,
-            notes=self._notes(len(images), found, short, off_court, unplaceable, kept),
+            notes=notes,
         )
+
+    def _beyond_far_margin(self, position: Point) -> bool:
+        """Return whether a position lies past the far margin, within the court's width."""
+        margin = self._court_margin
+        return (
+            -margin <= position.x <= self._court.width + margin
+            and position.y > self._court.length + self._far_margin
+        )
+
+    def _occluder_row(self, beyond: Sequence[Detection], frames: int) -> Optional[float]:
+        """Return the image row on which far boxes past the margin end, or None.
+
+        Each candidate row is a bottom edge that occurs; its support is the
+        fraction of frames with a box ending within the tolerance of it. The
+        best-supported row wins; on a tie, the one with the most boxes within
+        the tolerance, which is the middle of the pile-up rather than its edge
+        (on rally_0011 every row from 173 to 178 is in every frame, and the
+        server's boxes end at 177-180); then the smaller row. It must reach
+        ``detector.min_occluder_frame_fraction``. A board that hides legs cuts
+        every box behind it on the same row in nearly every frame. The camera is
+        static, so one spectator sitting still is also on one row in every
+        frame and can be an edge by himself; his boxes then become
+        continuations, which FR-5 never starts a track from. On both clips the
+        board's pile-up is the edge found.
+        """
+        best: Optional[tuple[float, int, float]] = None
+        for row in sorted({round(_bottom(d.box)) for d in beyond}):
+            near = [
+                d for d in beyond if abs(_bottom(d.box) - row) <= self._occluder_tolerance
+            ]
+            support = len({d.frame_index for d in near}) / frames
+            if best is None or (support, len(near)) > best[:2]:
+                best = (support, len(near), float(row))
+        if best is None or best[0] < self._occluder_fraction:
+            return None
+        return best[2]
 
     def _engine(self, detector: Optional[Detector]) -> Detector:
         """Return the detector to use, importing the YOLO seam only if needed."""
@@ -356,3 +454,8 @@ class PlayerDetector:
             )
             raise DetectError(f"{key} must be {bound}, got {value!r}")
         return float(value)
+
+
+def _bottom(box: Rect) -> float:
+    """Return a box's bottom edge in image rows."""
+    return box.y + box.height

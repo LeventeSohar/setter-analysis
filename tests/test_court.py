@@ -27,6 +27,7 @@ from pathlib import Path
 import pytest
 
 from src.court.detector import (
+    CONFIG_KEY_BAND_MARGIN,
     CONFIG_KEY_MAX_CROSS_ANGLE,
     CONFIG_KEY_MAX_DISAGREEMENT,
     CONFIG_KEY_MAX_FIT_RESIDUAL,
@@ -66,6 +67,10 @@ DEFAULTS = {
     # The shipped value, between correct labellings' half-sample disagreement
     # (1.8 px at most) and wrong ones' (13.7 px or more), on the same clips.
     CONFIG_KEY_MAX_DISAGREEMENT: 5.0,
+    # The shipped value, the 10 px the band had when it borrowed the merge
+    # tolerance. On rally_0001 and rally_0011 the court lines sit 8 px or more
+    # inside the band, and the net and banner lie 6-10 px outside it.
+    CONFIG_KEY_BAND_MARGIN: 10.0,
 }
 
 # How far the net's tape and the banner run past both side lines on the two
@@ -387,6 +392,7 @@ WHOLE_VALUES = {
     CONFIG_KEY_MIN_COVERAGE: 1,
     CONFIG_KEY_MAX_OVERHANG: 0,
     CONFIG_KEY_MAX_DISAGREEMENT: 5,
+    CONFIG_KEY_BAND_MARGIN: 0,
 }
 
 
@@ -964,6 +970,206 @@ def test_the_spanning_rejection_names_its_count_and_both_thresholds():
 
 def test_a_full_court_reports_no_spanning_rejection():
     assert not any("not spanning" in note for note in detect(frames_of()).notes)
+
+
+# -- the band of rows the side lines span --------------------------------------
+#
+# The band and the merge tolerance used to be one key. Each now moves only its
+# own decision, and the band's margin is what keeps a court line whose detected
+# side lines stop a few pixels short of it.
+
+# How far below the side lines' detected ends the near baseline is put: a few
+# pixels, as a side line occluded at its foot leaves it. Chosen inside the
+# shipped margin and well clear of zero.
+NEAR_BASELINE_GAP_PIXELS = 4.0
+
+# The furthest outside the band the net and banner lie on rally_0001 and
+# rally_0011 (6-10 px), which the shipped margin lets through to be refused by
+# the spanning check instead.
+NET_FURTHEST_OUTSIDE_BAND_PIXELS = 10.0
+
+BAND_NOTE = "outside the band spanned by the side lines"
+
+
+def side_ending_at(side: LineSegment, bottom: float) -> LineSegment:
+    """The same side line, its detected segment stopping at image row ``bottom``."""
+    return LineSegment(
+        start=Point(x=side_column(side, bottom), y=bottom), end=side.end
+    )
+
+
+def short_sides_row() -> float:
+    """Return the row the shortened side lines stop at."""
+    return court_rows()[CourtLine.NEAR_BASELINE] - NEAR_BASELINE_GAP_PIXELS
+
+
+def frames_with_short_sides(count: int = 10) -> list[list[LineSegment]]:
+    """A full court whose side lines stop just above the near baseline."""
+    bottom = short_sides_row()
+    segments = [court_cross(row) for row in court_rows().values()]
+    segments.extend(
+        [side_ending_at(left_side(), bottom), side_ending_at(right_side(), bottom)]
+    )
+    return [list(segments) for _ in range(count)]
+
+
+def band_notes(detection: CourtDetection) -> list[str]:
+    """Return the notes rejecting horizontals as outside the side lines' band."""
+    return [note for note in detection.notes if BAND_NOTE in note]
+
+
+def test_the_short_side_lines_really_stop_above_the_near_baseline():
+    """Precondition: the near baseline lies outside the bare band, inside the margin."""
+    rows = court_rows()
+    for side in (left_side(), right_side()):
+        shortened = side_ending_at(side, short_sides_row())
+        assert max(shortened.start.y, shortened.end.y) < rows[CourtLine.NEAR_BASELINE]
+        assert shortened.length >= DEFAULTS[CONFIG_KEY_MIN_LINE_LENGTH] * FRAME.width
+    assert 0.0 < NEAR_BASELINE_GAP_PIXELS < DEFAULTS[CONFIG_KEY_BAND_MARGIN]
+
+
+def test_a_near_baseline_below_where_the_side_lines_stop_is_labelled_within_the_margin():
+    detection = detect(frames_with_short_sides())
+    assert detection.is_resolved
+    assert detection.lines[CourtLine.NEAR_BASELINE].start.y == pytest.approx(
+        court_rows()[CourtLine.NEAR_BASELINE]
+    )
+    assert band_notes(detection) == []
+
+
+def test_with_no_band_margin_that_near_baseline_is_rejected_as_outside_the_band():
+    detection = detect(frames_with_short_sides(), **{CONFIG_KEY_BAND_MARGIN: 0.0})
+    assert CourtLine.NEAR_BASELINE not in detection.lines
+    assert not detection.is_resolved
+    notes = band_notes(detection)
+    assert len(notes) == 1
+    assert notes[0].startswith(f"rejected 1 horizontal candidate(s) {BAND_NOTE}")
+    assert court_cross(court_rows()[CourtLine.NEAR_BASELINE]) in detection.rejected
+
+
+def test_the_band_rejection_names_the_rows_the_side_lines_span():
+    detection = detect(frames_with_short_sides(), **{CONFIG_KEY_BAND_MARGIN: 0.0})
+    top = left_side().end.y
+    assert band_notes(detection)[0].endswith(
+        f"{top:.0f}-{short_sides_row():.0f}px"
+    )
+
+
+# Merge tolerances either side of the gap, so a band that still read the merge
+# tolerance would decide differently across them.
+MERGE_TOLERANCES_AROUND_THE_GAP = [
+    NEAR_BASELINE_GAP_PIXELS / 2.0,
+    NEAR_BASELINE_GAP_PIXELS * 2.0,
+    NEAR_BASELINE_GAP_PIXELS * 5.0,
+]
+
+
+@pytest.mark.parametrize("merge", MERGE_TOLERANCES_AROUND_THE_GAP)
+@pytest.mark.parametrize(
+    ("margin", "considered"),
+    [(0.0, False), (NEAR_BASELINE_GAP_PIXELS / 2.0, False),
+     (NEAR_BASELINE_GAP_PIXELS * 2.0, True)],
+)
+def test_whether_a_horizontal_just_outside_the_band_is_considered_is_the_band_margins_alone(
+    merge: float, margin: float, considered: bool
+):
+    detection = detect(
+        frames_with_short_sides(),
+        **{CONFIG_KEY_MERGE_TOLERANCE: merge, CONFIG_KEY_BAND_MARGIN: margin},
+    )
+    assert (CourtLine.NEAR_BASELINE in detection.lines) is considered
+    assert (band_notes(detection) == []) is considered
+
+
+def test_a_horizontal_exactly_at_the_band_margin_is_considered():
+    """The band includes its edge."""
+    row = court_rows()[CourtLine.NEAR_BASELINE]
+    assert short_sides_row() + NEAR_BASELINE_GAP_PIXELS == row
+    detection = detect(
+        frames_with_short_sides(),
+        **{CONFIG_KEY_BAND_MARGIN: NEAR_BASELINE_GAP_PIXELS},
+    )
+    assert CourtLine.NEAR_BASELINE in detection.lines
+    assert band_notes(detection) == []
+
+
+# A fragment of the near baseline this far below it, running past the right
+# side line only, so whether it merged shows in the line's extent.
+FRAGMENT_OFFSET_PIXELS = 3.0
+
+
+def frames_with_near_baseline_fragment() -> list[list[LineSegment]]:
+    """A full court plus a fragment just below the near baseline."""
+    row = court_rows()[CourtLine.NEAR_BASELINE]
+    left, _ = court_span(row)
+    frames = frames_of()
+    for frame in frames:
+        frame.append(cross(row + FRAGMENT_OFFSET_PIXELS, x0=left + 100.0, x1=1270.0))
+    return frames
+
+
+@pytest.mark.parametrize(
+    ("merge", "margin", "merged"),
+    [
+        # Merge tolerance above the offset: one line, whatever the margin.
+        (FRAGMENT_OFFSET_PIXELS * 2.0, 0.0, True),
+        (FRAGMENT_OFFSET_PIXELS * 2.0, 1000.0, True),
+        # Merge tolerance below it: two candidates, whatever the margin.
+        (FRAGMENT_OFFSET_PIXELS / 2.0, 0.0, False),
+        (FRAGMENT_OFFSET_PIXELS / 2.0, FRAGMENT_OFFSET_PIXELS * 5.0, False),
+    ],
+)
+def test_the_band_margin_does_not_decide_which_fragments_merge(
+    merge: float, margin: float, merged: bool
+):
+    detection = detect(
+        frames_with_near_baseline_fragment(),
+        **{CONFIG_KEY_MERGE_TOLERANCE: merge, CONFIG_KEY_BAND_MARGIN: margin},
+    )
+    assert detection.is_resolved
+    segment = detection.lines[CourtLine.NEAR_BASELINE]
+    reaches_fragment_end = max(segment.start.x, segment.end.x) == pytest.approx(1270.0)
+    assert reaches_fragment_end is merged
+    assert len(detection.rejected) == (0 if merged else 1)
+
+
+@pytest.mark.parametrize("value", [-0.01, -1.0, -10])
+def test_a_negative_band_margin_fails_naming_the_key(value: float):
+    with pytest.raises(
+        CourtError, match=f"^{re.escape(CONFIG_KEY_BAND_MARGIN)} must be zero or more"
+    ):
+        CourtDetector(StubConfig(**{CONFIG_KEY_BAND_MARGIN: value}))
+
+
+@pytest.mark.parametrize("value", [0.0, 0])
+def test_a_band_margin_of_zero_is_accepted(value: float):
+    config = StubConfig(**{CONFIG_KEY_BAND_MARGIN: value})
+    CourtDetector(config)
+    assert CONFIG_KEY_BAND_MARGIN in config.requested
+
+
+def test_the_shipped_band_margin_is_the_tests_default(shipped_config):
+    assert shipped_config.get(CONFIG_KEY_BAND_MARGIN) == DEFAULTS[CONFIG_KEY_BAND_MARGIN]
+
+
+def test_the_shipped_band_margin_passes_the_net_to_the_spanning_check(shipped_config):
+    """The net furthest outside the band is refused for overhanging, not for its row."""
+    top = left_side().end.y
+    net = spanning(
+        top - NET_FURTHEST_OUTSIDE_BAND_PIXELS,
+        left_overhang=NET_OVERHANG_FRACTION,
+        right_overhang=NET_OVERHANG_FRACTION,
+    )
+    frames = frames_of()
+    for frame in frames:
+        frame.append(net)
+    detection = detect(
+        frames, **{CONFIG_KEY_BAND_MARGIN: shipped_config.get(CONFIG_KEY_BAND_MARGIN)}
+    )
+    assert band_notes(detection) == []
+    assert any("not spanning the court" in note for note in detection.notes)
+    assert net in detection.rejected
+    assert detection.is_resolved
 
 
 # -- the frames labelled again as two halves ----------------------------------

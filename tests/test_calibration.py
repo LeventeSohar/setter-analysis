@@ -1,8 +1,23 @@
 """
 Tests for FR-6/7, the image-to-court transform.
 
-Currently covers `src/calibration/homography.py`, the mathematical core. The
-stage that wires it to FR-4's labelled lines is not written yet.
+Covers the whole component, in three parts:
+
+- `src/calibration/homography.py`, the mathematical core: the linear solver,
+  the four-point and least-squares fits, projection and residuals, line
+  intersection and the convex-quadrilateral check.
+- `src/calibration/calibration.py`, the `CourtCalibration` stage: thresholds
+  read and validated at construction, corners derived from the image rather
+  than trusted, the three gates before the solver, and the confidence. That
+  comes only from the cross lines held out of the fit: with none to check
+  against it is zero, and the worst held-out error caps it. FR-4's confidence
+  is a gate, not a cap — at zero the labelling is refused and nothing is
+  calibrated, out of range it is a wiring error that raises, and any other
+  value changes nothing in the result. Lines FR-4 placed without seeing them
+  are flagged and never scale the confidence. A resolved result becomes the
+  dataset's calibration record and survives a round trip through the file.
+- `src/calibration/cli.py`, the command line: argument parsing, the 0 / 1 / 2
+  exit codes and the summary it prints.
 
 The cases that matter here are the ones where the solver returns something
 plausible for the wrong question. Four points in a bow-tie order are not
@@ -11,7 +26,8 @@ precision, that maps the court inside out. That is FR-4's advertising banner
 again — a confident answer nobody asked for — so the order is checked before the
 solve rather than trusted.
 
-Needs no video, no OpenCV, no config file and no stage (NFR-R8).
+Needs no video, no OpenCV and no other stage (NFR-R8). The stage tests need no
+config file either; only the CLI tests write one, to a temporary directory.
 """
 
 from __future__ import annotations
@@ -627,14 +643,131 @@ def test_the_worst_check_caps_the_confidence(stage: CourtCalibration) -> None:
     assert result.confidence == pytest.approx(1.0 - 0.25 / 0.5, abs=1e-5)
 
 
-def test_a_shaky_detection_cannot_become_a_confident_calibration(
+#FR-4's confidence gates at zero and never caps (2026-12-14)
+
+# A held-out line drawn at the true centre line but claimed a little further up
+# the court, so its agreement is strictly between zero and one. A perfect check
+# would score 1.0, and 1.0 is also the default detection_confidence: a cap and
+# a gate would then be indistinguishable.
+CHECK_OFFSET_METRES = 0.1
+OFFSET_AGREEMENT = 1.0 - CHECK_OFFSET_METRES / SETTINGS[CONFIG_KEY_MAX_CHECK_ERROR]
+
+# The smallest positive float: as close to zero as FR-4 can get without refusing.
+TINIEST_DETECTION_CONFIDENCE = math.ulp(0.0)
+
+
+def offset_check(stage: CourtCalibration) -> CrossLineCheck:
+    """Return a held-out line that agrees well but not perfectly."""
+    return CrossLineCheck(
+        "CENTRE_LINE", cross_line_at(9.0, stage), 9.0 + CHECK_OFFSET_METRES
+    )
+
+
+@pytest.mark.parametrize(
+    "detection_confidence", (1.0, 0.5, 0.01, TINIEST_DETECTION_CONFIDENCE)
+)
+def test_the_held_out_lines_alone_set_the_confidence(
+    stage: CourtCalibration, detection_confidence: float
+) -> None:
+    """A calibration checked in metres is not marked down by FR-4's pixel fit."""
+    result = stage.calibrate(
+        BOUNDARY,
+        checks=[offset_check(stage)],
+        detection_confidence=detection_confidence,
+    )
+    assert result.confidence == pytest.approx(OFFSET_AGREEMENT, abs=1e-6)
+    assert result.is_resolved
+    assert result.transform is not None
+
+
+def test_a_low_detection_confidence_changes_nothing_in_the_result(
     stage: CourtCalibration,
 ) -> None:
-    """FR-4's confidence is carried through, never discarded."""
-    check = CrossLineCheck("CENTRE_LINE", cross_line_at(9.0, stage), 9.0)
-    result = stage.calibrate(BOUNDARY, checks=[check], detection_confidence=0.3)
-    assert result.confidence == pytest.approx(0.3)
+    """Not only the confidence: notes, errors and transform are the same too."""
+    confident = stage.calibrate(
+        BOUNDARY, checks=[offset_check(stage)], detection_confidence=1.0
+    )
+    shaky = stage.calibrate(
+        BOUNDARY, checks=[offset_check(stage)], detection_confidence=0.01
+    )
+    assert shaky == confident
+
+
+def test_a_good_detection_cannot_rescue_disagreeing_lines(
+    stage: CourtCalibration,
+) -> None:
+    """The gate only ever refuses; FR-4 at full confidence lends nothing."""
+    check = CrossLineCheck("CENTRE_LINE", cross_line_at(9.0, stage), 12.0)
+    result = stage.calibrate(BOUNDARY, checks=[check], detection_confidence=1.0)
+    assert result.confidence == 0.0
     assert not result.is_resolved
+
+
+def test_a_refused_detection_is_not_calibrated_even_when_it_would_fit(
+    stage: CourtCalibration,
+) -> None:
+    """FR-4 at zero stood behind none of its labelling, so its lines are not used,
+    however well a perfect held-out line would have agreed with them."""
+    check = CrossLineCheck("CENTRE_LINE", cross_line_at(9.0, stage), 9.0)
+    assert stage.calibrate(BOUNDARY, checks=[check]).is_resolved, (
+        "the same input must calibrate perfectly when FR-4 stands behind it"
+    )
+
+    result = stage.calibrate(BOUNDARY, checks=[check], detection_confidence=0.0)
+    assert not result.is_resolved
+    assert result.transform is None
+    assert result.confidence == 0.0
+    assert result.check_errors == {}, "nothing was fitted, so nothing was checked"
+    assert result.as_calibration() is None
+    assert result.to_court(Point(x=352.0, y=650.0)) is None
+
+
+def test_a_refused_detection_says_why_in_a_note(stage: CourtCalibration) -> None:
+    check = CrossLineCheck("CENTRE_LINE", cross_line_at(9.0, stage), 9.0)
+    result = stage.calibrate(BOUNDARY, checks=[check], detection_confidence=0.0)
+    text = " ".join(result.notes)
+    assert "FR-4's confidence is zero" in text
+    assert "refused" in text
+    assert "nothing to contradict it" in text
+
+
+def test_a_refused_detection_is_reported_not_raised(stage: CourtCalibration) -> None:
+    """Zero is a finding about the footage, not a wiring fault."""
+    result = stage.calibrate(BOUNDARY, detection_confidence=0.0)
+    assert not result.is_resolved
+
+
+@pytest.mark.parametrize(
+    "detection_confidence",
+    (-0.01, 1.01, math.nan, math.inf, -math.inf),
+    ids=("below-zero", "above-one", "nan", "inf", "minus-inf"),
+)
+def test_a_detection_confidence_outside_zero_to_one_is_a_wiring_error(
+    stage: CourtCalibration, detection_confidence: float
+) -> None:
+    """NaN included: every comparison with it is false, so a check written as
+    ``< 0 or > 1`` would let it through and calibrate."""
+    check = CrossLineCheck("CENTRE_LINE", cross_line_at(9.0, stage), 9.0)
+    with pytest.raises(
+        CalibrationError, match=r"detection_confidence must be between 0 and 1"
+    ):
+        stage.calibrate(
+            BOUNDARY, checks=[check], detection_confidence=detection_confidence
+        )
+
+
+def test_a_bad_detection_confidence_raises_even_on_footage_with_no_corner(
+    stage: CourtCalibration,
+) -> None:
+    """A wiring fault is not hidden behind a footage finding."""
+    parallel = CourtBoundary(
+        near_baseline=NEAR_BASELINE,
+        far_baseline=FAR_BASELINE,
+        first_sideline=(Point(x=0.0, y=500.0), Point(x=1280.0, y=500.0)),
+        second_sideline=LEFT_SIDELINE,
+    )
+    with pytest.raises(CalibrationError, match=r"detection_confidence"):
+        stage.calibrate(parallel, detection_confidence=2.0)
 
 
 def test_a_check_on_the_horizon_counts_as_the_worst_error(
@@ -674,6 +807,19 @@ def test_a_flagged_calibration_still_resolves(stage: CourtCalibration) -> None:
         BOUNDARY, checks=[check], predicted_lines=["FAR_BASELINE"]
     )
     assert result.is_resolved
+
+
+def test_inference_never_scales_the_confidence(stage: CourtCalibration) -> None:
+    """Asserted on an imperfect check: at 1.0 a penalty could hide under a clamp,
+    and a resolved flag alone would survive any penalty short of the minimum."""
+    seen = stage.calibrate(BOUNDARY, checks=[offset_check(stage)])
+    inferred = stage.calibrate(
+        BOUNDARY,
+        checks=[offset_check(stage)],
+        predicted_lines=["FAR_BASELINE", "NEAR_BASELINE"],
+    )
+    assert inferred.confidence == seen.confidence
+    assert inferred.is_resolved == seen.is_resolved
 
 
 def test_nothing_is_flagged_when_every_line_was_seen(stage: CourtCalibration) -> None:
@@ -781,10 +927,22 @@ def test_it_parses_a_check() -> None:
     assert check.segment == (Point(x=1.0, y=2.0), Point(x=3.0, y=4.0))
 
 
-@pytest.mark.parametrize("text", ("CENTRE_LINE:1,2,3,4", "CENTRE_LINE:1,2,3,4:x"))
-def test_a_malformed_check_is_refused(text: str) -> None:
-    with pytest.raises(ValueError):
+@pytest.mark.parametrize(
+    ("text", "message"),
+    (
+        # Two fields, not three: the message names the expected shape and the
+        # whole text typed.
+        ("CENTRE_LINE:1,2,3,4", "a check is NAME:x1,y1,x2,y2:distance, got "
+         + repr("CENTRE_LINE:1,2,3,4")),
+        # A distance that is not a number: the message names the distance
+        # field alone, not Python's bare conversion error.
+        ("CENTRE_LINE:1,2,3,4:x", repr("x") + " is not a distance in metres"),
+    ),
+)
+def test_a_malformed_check_is_refused(text: str, message: str) -> None:
+    with pytest.raises(ValueError) as error:
         parse_check(text)
+    assert message in str(error.value)
 
 
 @pytest.fixture(name="config_file")
@@ -825,6 +983,41 @@ def test_the_cli_exits_two_when_nothing_can_check_the_fit(
     """An unverifiable calibration is a finding, not a crash."""
     assert main(cli_arguments(config_file, None)) == EXIT_UNRESOLVED
     assert '"isResolved": false' in capsys.readouterr().out
+
+
+def test_the_cli_exits_two_when_fr4_refused(
+    config_file, stage: CourtCalibration, capsys
+) -> None:
+    """Zero is FR-4 refusing: a finding, even with a perfect held-out line."""
+    left, right = cross_line_at(9.0, stage)
+    check = f"CENTRE_LINE:{left.x},{left.y},{right.x},{right.y}:9.0"
+    arguments = cli_arguments(config_file, check) + ["--detection-confidence", "0"]
+    assert main(arguments) == EXIT_UNRESOLVED
+    out = capsys.readouterr().out
+    assert '"isResolved": false' in out
+    assert "FR-4's confidence is zero" in out
+
+
+def test_the_cli_resolves_a_low_but_nonzero_detection(
+    config_file, stage: CourtCalibration, capsys
+) -> None:
+    left, right = cross_line_at(9.0, stage)
+    check = f"CENTRE_LINE:{left.x},{left.y},{right.x},{right.y}:9.0"
+    arguments = cli_arguments(config_file, check) + ["--detection-confidence", "0.01"]
+    assert main(arguments) == EXIT_RESOLVED
+    assert '"isResolved": true' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("value", ("1.5", "-0.5", "nan"))
+def test_the_cli_exits_one_on_a_detection_confidence_out_of_range(
+    config_file, capsys, value: str
+) -> None:
+    """A wiring fault: an error line naming the argument, not a traceback."""
+    arguments = cli_arguments(config_file, None) + ["--detection-confidence", value]
+    assert main(arguments) == EXIT_FAILED
+    out = capsys.readouterr().out
+    assert out.startswith("error:")
+    assert "detection_confidence must be between 0 and 1" in out
 
 
 def test_the_cli_exits_one_on_a_malformed_line(config_file, capsys) -> None:

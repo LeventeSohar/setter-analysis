@@ -37,6 +37,13 @@ court:
   # centre, before the labelling is refused. Correct labellings of both clips
   # stay within 1.8 px; every wrong one put some line 13.7 px or more away.
   max_sample_disagreement_pixels: 5.0
+  # How far beyond the rows the side lines span a horizontal may lie and still
+  # be considered, for a side line whose detected end stops short of its
+  # baseline. Starting value, the 10 px it had as the merge tolerance: on both
+  # clips the court lines sit 8 px or more inside the band, so it is not yet
+  # exercised; the net and banner 6-10 px outside it pass and are refused by
+  # the span check.
+  side_line_band_margin_pixels: 10.0
   # A line must appear in at least this fraction of the sampled frames. The
   # camera is static, so a real line appears in nearly all of them; a player's
   # limb appears in a few.
@@ -82,6 +89,16 @@ detector:
   # stands up to 4.7 m back and his feet project 6.8 m back mid-jump, while the
   # first row of spectators projects about 11 m back.
   far_margin_metres: 8.0
+  # A box behind the far baseline dropped for lying past the far margin, whose
+  # bottom edge is within this many pixels of the occluding edge (an advertising
+  # board hiding legs), is kept as a continuation. Measured on rally_0011, the
+  # pile-up's bottom edges span 172.3-181.6 px, about +-4.8 around its median;
+  # the server's cut boxes end up to 4.1 px from the row found (176), and 4.0
+  # lost his highest-reaching frame. Starting value.
+  occluder_row_tolerance_pixels: 5.0
+  # The occluding edge must have a box ending on it in at least this fraction
+  # of the frames. Measured 0.97-1.00 on both clips. Starting value.
+  min_occluder_frame_fraction: 0.5
   # Pixels added around a box before a crop is passed to pose estimation.
   # Unset: nothing crops yet.
   crop_margin: null

@@ -227,8 +227,16 @@ class CourtCalibration:
     ) -> CalibrationResult:
         """Compute the transform, verify it against lines held out of the fit.
 
-        ``detection_confidence`` is FR-4's own confidence, carried through so
-        that a shaky detection cannot become a confident calibration.
+        ``detection_confidence`` is FR-4's own confidence. It gates and does
+        not cap: at zero FR-4 stood behind none of its labelling — it refused
+        one that changed with the frames sampled, or had one frame, which
+        nothing can contradict — so the result is unresolved, because a refused
+        labelling's lines would otherwise be calibrated anyway. Any other value
+        leaves the confidence to the lines held out of the fit, which judge the
+        calibration directly in metres. Capping by FR-4's pixel fit made a
+        calibration checked to 0.03-0.11 m on rally_0011 score 0.25; on every
+        wrong court the earlier FR-4 produced, the held-out lines alone missed
+        by 1.3 m or more.
         ``predicted_lines`` names any boundary line FR-4 placed from its camera
         model without seeing it. Only the caller knows which detected line filled
         which role, so only the caller can say; pass the names of boundary lines
@@ -238,6 +246,18 @@ class CourtCalibration:
         threshold with no measurement behind it.
         """
         notes: list[str] = []
+
+        if not 0.0 <= detection_confidence <= 1.0:
+            raise CalibrationError(
+                f"detection_confidence must be between 0 and 1, got {detection_confidence!r}"
+            )
+        if detection_confidence == 0.0:
+            return CalibrationResult(
+                notes=(
+                    "FR-4's confidence is zero: it refused its labelling or had "
+                    "nothing to contradict it, so its lines are not calibrated",
+                )
+            )
 
         corners = self.corners_from_boundary(boundary)
         if corners is None:
@@ -278,7 +298,7 @@ class CourtCalibration:
                     f"corners are probably not the court's corners"
                 )
 
-        confidence = min(detection_confidence, agreement)
+        confidence = agreement
         if predicted_lines:
             notes.append(
                 "a corner rests on a line FR-4 placed without seeing it: "

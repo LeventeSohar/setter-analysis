@@ -37,6 +37,7 @@ from typing import Optional, Sequence
 
 import pytest
 
+from src.courtmodel.model import CourtModel
 from src.dataset.schema import Point, Rect
 from src.track.assignment import solve_assignment
 from src.track.cli import (
@@ -47,6 +48,7 @@ from src.track.cli import (
     FileDetection,
     describe,
     main,
+    read_continuations,
     read_detections,
 )
 from src.track.tracker import (
@@ -595,7 +597,7 @@ def test_the_tracker_does_not_assign_teams_or_sides() -> None:
     assert {field.name for field in fields(Track)} == {"track_id", "observations"}
     # The colour is carried so the match can be checked, not turned into a side.
     assert {field.name for field in fields(TrackedObservation)} == {
-        "frame_index", "timestamp", "box", "court_position", "appearance",
+        "frame_index", "timestamp", "box", "court_position", "appearance", "continuation",
     }
     result = make().track(
         [seen(f, 300.0, 400.0) for f in range(3)]
@@ -818,19 +820,29 @@ def test_a_cost_that_is_not_a_number_raises(value: object) -> None:
 # --- The CLI -------------------------------------------------------------------
 
 
-def write_detections(path: Path, detections: list[Seen], stamps: dict[int, float]) -> Path:
-    data = {
-        "frames": [{"index": i, "timestamp": t} for i, t in stamps.items()],
-        "detections": [
-            {
-                "frameIndex": d.frame_index,
-                "box": {"x": d.box.x, "y": d.box.y, "width": d.box.width, "height": d.box.height},
-                "courtPosition": {"x": d.court_position.x, "y": d.court_position.y},
-                "appearance": list(d.appearance),
-            }
-            for d in detections
-        ],
+def _record(d: Seen) -> dict[str, object]:
+    """Return one detection or continuation in the file's camelCase shape."""
+    return {
+        "frameIndex": d.frame_index,
+        "box": {"x": d.box.x, "y": d.box.y, "width": d.box.width, "height": d.box.height},
+        "courtPosition": {"x": d.court_position.x, "y": d.court_position.y},
+        "appearance": list(d.appearance),
     }
+
+
+def write_detections(
+    path: Path,
+    detections: list[Seen],
+    stamps: dict[int, float],
+    continuations: Optional[list[Seen]] = None,
+) -> Path:
+    """Write a detections file; the ``continuations`` key only when some are given."""
+    data: dict[str, object] = {
+        "frames": [{"index": i, "timestamp": t} for i, t in stamps.items()],
+        "detections": [_record(d) for d in detections],
+    }
+    if continuations is not None:
+        data["continuations"] = [_record(c) for c in continuations]
     path.write_text(json.dumps(data))
     return path
 
@@ -1216,6 +1228,601 @@ def test_the_colour_gate_is_read_from_config() -> None:
     wide = math.dist(NEAR_JERSEY, FAR_JERSEY) + 1.0
     result = _overlapping_jerseys(make(**{CONFIG_KEY_MAX_COLOUR: wide}), FAR_JERSEY)
     assert result.colour_refusals == 0
+
+
+# --- Continuations extend a track; they never start one ----------------------
+#
+# A continuation is FR-2's box cut off by an occluding edge. It reaches the stage
+# through the same ``DetectionLike`` Protocol as a detection, so ``cut`` builds
+# one exactly as ``seen`` builds a detection; only the argument it is passed in
+# makes it a continuation.
+#
+# Only a track whose last DETECTION stood behind the far baseline is offered one,
+# so every track that should take a continuation below is detected at
+# ``behind_far(label)``: a court position past the far baseline, with ``label``
+# as its x so the markers still tell detections apart. The geometry comes from
+# ``CourtModel``, never restated.
+
+COURT = CourtModel()
+
+
+def behind_far(label: float) -> Point:
+    """Return a court position two metres behind the far baseline."""
+    return Point(x=label, y=COURT.length + 2.0)
+
+
+def cut(
+    frame: int,
+    cx: float,
+    cy: float,
+    height: float = HEIGHT,
+    marker: Optional[Point] = None,
+    colour: Sequence[float] = NEAR_JERSEY,
+) -> Seen:
+    """Return a continuation whose box is centred on ``(cx, cy)`` pixels."""
+    return seen(frame, cx, cy, height=height, marker=marker, colour=colour)
+
+
+def server(frame: int, cx: float = 500.0, cy: float = 400.0, **kwargs: object) -> Seen:
+    """Return a detection standing behind the far baseline."""
+    kwargs.setdefault("marker", behind_far(4.5))
+    return seen(frame, cx, cy, **kwargs)
+
+
+def flags(track: Track) -> list[bool]:
+    """Return which of a track's observations were continuations, in order."""
+    return [observation.continuation for observation in track.observations]
+
+
+# A binary-exact frame interval, so ``track.max_missing_seconds`` is a whole
+# number of frames and the frame a track closes in is exact.
+LIMIT_FRAMES = int(SETTINGS[CONFIG_KEY_MAX_MISSING] / EXACT_DT)
+
+
+def test_a_continuation_extends_a_track_its_frame_s_detections_left_unmatched(
+    stage: PlayerTracker,
+) -> None:
+    # Two players; from frame 3 the one behind the far baseline is found only
+    # cut off. The other is detected throughout, so these frames hold
+    # detections and are not empty.
+    a, b = Point(x=1.0, y=1.0), behind_far(8.0)
+    detections = [seen(f, 300.0, 400.0, marker=a) for f in range(6)] + [
+        seen(f, 900.0, 400.0, marker=b) for f in range(3)
+    ]
+    continuations = [cut(f, 900.0, 400.0, marker=b) for f in range(3, 6)]
+    result = stage.track(detections, times(6), continuations)
+    assert {tuple(markers(track)) for track in result.tracks} == {(a,) * 6, (b,) * 6}
+    second = next(track for track in result.tracks if markers(track)[0] == b)
+    assert flags(second) == [False] * 3 + [True] * 3
+    assert result.continuations_used == len(continuations)
+    assert result.empty_frames == 0
+
+
+def test_continuations_are_shared_out_by_the_optimal_assignment_not_greedily() -> None:
+    # The starvation geometry, with frame 1 holding only continuations. A could
+    # take C1 (0.7 gates) or C2 (0.8); B reaches only C1 (0.9). Greedy gives A
+    # C1 and B nothing; the optimal assignment extends both.
+    stage = make(**{CONFIG_KEY_MIN_CONFIRM: 1})
+    unit = GATE * HEIGHT
+    a0, b0 = behind_far(0.0), behind_far(1.0)
+    c1, c2 = Point(x=2.0, y=0.0), Point(x=3.0, y=0.0)
+    detections = [
+        seen(0, 500.0, 400.0, marker=a0),
+        seen(0, 500.0 + 1.6 * unit, 400.0, marker=b0),
+    ]
+    continuations = [
+        cut(1, 500.0 + 0.7 * unit, 400.0, marker=c1),
+        cut(1, 500.0 - 0.8 * unit, 400.0, marker=c2),
+    ]
+    result = stage.track(detections, times(2), continuations)
+    assert {tuple(markers(track)) for track in result.tracks} == {(a0, c2), (b0, c1)}
+    assert result.continuations_used == 2
+
+
+def test_continuations_with_no_live_track_yield_nothing() -> None:
+    # Seated spectators cut off by the board: every frame holds them, nobody was
+    # ever detected, so no track leads to them. Even when one observation would
+    # confirm a track, none starts.
+    stage = make(**{CONFIG_KEY_MIN_CONFIRM: 1})
+    continuations = [
+        cut(f, x, 300.0, marker=behind_far(x / 100.0)) for f in range(4) for x in (300.0, 700.0)
+    ]
+    result = stage.track([], times(4), continuations)
+    assert result.tracks == ()
+    assert result.discarded_tracks == 0
+    assert result.discarded_observations == 0
+    assert result.continuations_used == 0
+
+
+def test_a_continuation_far_from_every_track_is_dropped_and_starts_nothing() -> None:
+    stage = make(**{CONFIG_KEY_MIN_CONFIRM: 1})
+    player = behind_far(1.0)
+    detections = [seen(f, 300.0, 400.0, marker=player) for f in (0, 2)]
+    far_away = cut(1, 300.0 + 10 * GATE * HEIGHT, 400.0, marker=Point(x=9.0, y=9.0))
+    result = stage.track(detections, times(3), [far_away])
+    assert len(result.tracks) == 1
+    assert markers(result.tracks[0]) == [player, player]
+    assert result.continuations_used == 0
+    assert result.discarded_tracks == 0
+
+
+def test_a_continuation_left_over_is_dropped_not_made_a_track() -> None:
+    # One unmatched track, two continuations both in reach: one is taken.
+    stage = make(**{CONFIG_KEY_MIN_CONFIRM: 1})
+    unit = GATE * HEIGHT
+    nearer, further = Point(x=2.0, y=0.0), Point(x=3.0, y=0.0)
+    result = stage.track(
+        [server(0)],
+        times(2),
+        [cut(1, 500.0 + 0.2 * unit, 400.0, marker=nearer),
+         cut(1, 500.0 - 0.6 * unit, 400.0, marker=further)],
+    )
+    assert len(result.tracks) == 1
+    assert markers(result.tracks[0])[-1] == nearer
+    assert result.continuations_used == 1
+    assert result.discarded_tracks == 0
+
+
+def test_a_continuation_is_not_offered_to_a_track_a_detection_matched_in_that_frame(
+    stage: PlayerTracker,
+) -> None:
+    # In frame 3 the server is both detected and found cut off, at the same
+    # spot. The detection takes the frame; the track holds one observation there.
+    player, edge = behind_far(1.0), Point(x=1.0, y=9.0)
+    detections = [seen(f, 500.0, 400.0, marker=player) for f in range(5)]
+    result = stage.track(detections, times(5), [cut(3, 500.0, 400.0, marker=edge)])
+    assert len(result.tracks) == 1
+    assert [o.frame_index for o in result.tracks[0].observations] == [0, 1, 2, 3, 4]
+    assert set(markers(result.tracks[0])) == {player}
+    assert result.continuations_used == 0
+
+
+def test_a_continuation_is_not_offered_to_a_track_opened_in_that_frame() -> None:
+    # A detection opens a track in frame 0 and a continuation lies exactly on
+    # it. A new track is never offered one.
+    stage = make(**{CONFIG_KEY_MIN_CONFIRM: 1})
+    player = behind_far(1.0)
+    result = stage.track(
+        [seen(0, 500.0, 400.0, marker=player)],
+        times(1),
+        [cut(0, 500.0, 400.0, marker=Point(x=1.0, y=9.0))],
+    )
+    assert len(result.tracks) == 1
+    assert markers(result.tracks[0]) == [player]
+    assert result.continuations_used == 0
+
+
+def test_detections_are_matched_before_continuations_are_offered(stage: PlayerTracker) -> None:
+    # In frame 3 a continuation sits exactly where the track predicts and the
+    # detection 0.3 gates off. The detection still takes the track.
+    unit = GATE * HEIGHT
+    player, edge = behind_far(1.0), Point(x=1.0, y=9.0)
+    detections = [seen(f, 500.0, 400.0, marker=player) for f in range(3)] + [
+        seen(3, 500.0 + 0.3 * unit, 400.0, marker=player)
+    ]
+    result = stage.track(detections, times(4), [cut(3, 500.0, 400.0, marker=edge)])
+    assert len(result.tracks) == 1
+    assert markers(result.tracks[0]) == [player] * 4
+    assert flags(result.tracks[0]) == [False] * 4
+
+
+def test_continuation_observations_are_flagged_and_detections_are_not(
+    stage: PlayerTracker,
+) -> None:
+    edge = Point(x=4.0, y=COURT.length + 0.5)
+    detections = [server(f) for f in (0, 1, 2, 4)]
+    continuation = cut(3, 500.0, 400.0, height=0.8 * HEIGHT, marker=edge,
+                       colour=shifted(NEAR_JERSEY, db=0.5 * MAX_COLOUR))
+    result = stage.track(detections, times(5), [continuation])
+    track = result.tracks[0]
+    assert flags(track) == [False, False, False, True, False]
+    # The continuation's own values are kept: its court position is the edge.
+    taken = track.observations[3]
+    assert taken.box == continuation.box
+    assert taken.court_position == edge
+    assert taken.appearance == continuation.appearance
+
+
+def test_an_observation_built_without_the_flag_is_not_a_continuation() -> None:
+    observation = TrackedObservation(
+        frame_index=0, timestamp=0.0,
+        box=Rect(x=0.0, y=0.0, width=1.0, height=1.0),
+        court_position=Point(x=0.0, y=0.0),
+        appearance=NEAR_JERSEY,
+    )
+    assert observation.continuation is False
+
+
+def test_one_detection_and_continuations_do_not_confirm_a_track(stage: PlayerTracker) -> None:
+    # Continuations alone reach the confirmation count; the track is discarded.
+    needed = SETTINGS[CONFIG_KEY_MIN_CONFIRM]
+    continuations = [cut(f, 500.0, 400.0) for f in range(1, needed + 2)]
+    result = stage.track([server(0)], times(needed + 2), continuations)
+    assert result.tracks == ()
+    assert result.discarded_tracks == 1
+    assert result.continuations_used == len(continuations)
+
+
+def test_a_track_is_confirmed_by_its_detections_only(stage: PlayerTracker) -> None:
+    # Detection, two continuations, detection: four observations against the
+    # three needed, but two detections. A third detection confirms it.
+    needed = SETTINGS[CONFIG_KEY_MIN_CONFIRM]
+    continuations = [cut(f, 500.0, 400.0) for f in (1, 2)]
+    short = stage.track([server(f) for f in (0, 3)], times(4), continuations)
+    assert short.continuations_used == 2
+    assert short.tracks == ()
+    assert short.discarded_tracks == 1
+    enough = stage.track([server(f) for f in (0, 3, 4)], times(5), continuations)
+    assert len(enough.tracks) == 1
+    assert sum(not flag for flag in flags(enough.tracks[0])) == needed
+
+
+def _shifted_continuations(stage: PlayerTracker, last: Sequence[float]) -> TrackingResult:
+    """Three detections in the jersey, six continuations 0.9 limits off it,
+    then a detection in colour ``last``. Each continuation is inside the gate;
+    if they entered the reference its median would move 0.9 limits."""
+    drifted = shifted(NEAR_JERSEY, db=0.9 * MAX_COLOUR)
+    detections = [server(f) for f in range(3)] + [server(9, colour=last)]
+    continuations = [cut(f, 500.0, 400.0, colour=drifted) for f in range(3, 9)]
+    return stage.track(detections, times(10), continuations)
+
+
+def test_a_continuation_s_colour_does_not_walk_the_reference(stage: PlayerTracker) -> None:
+    # 1.1 limits from the detections' median, 0.2 from where the continuations
+    # would have taken the reference: refused.
+    result = _shifted_continuations(stage, shifted(NEAR_JERSEY, db=1.1 * MAX_COLOUR))
+    assert result.continuations_used == 6
+    assert [o.frame_index for o in result.track(1).observations] == list(range(9))
+    assert result.colour_refusals == 1
+
+
+def test_a_detection_near_the_detections_colour_is_still_accepted_after_continuations(
+    stage: PlayerTracker,
+) -> None:
+    # 0.3 limits from the detections' median on the other side, 1.2 from where
+    # the continuations would have taken the reference: accepted.
+    result = _shifted_continuations(stage, shifted(NEAR_JERSEY, db=-0.3 * MAX_COLOUR))
+    assert result.continuations_used == 6
+    assert [o.frame_index for o in result.track(1).observations] == list(range(10))
+    assert result.colour_refusals == 0
+
+
+def test_continuations_do_not_keep_a_track_alive_past_its_last_detection(
+    stage: PlayerTracker,
+) -> None:
+    # Detected in frames 0-2, then found cut off in every frame after. The track
+    # takes continuations up to exactly max_missing after frame 2 and is closed
+    # in the next frame; a later detection at the same spot is a new identity.
+    last_detection = 2
+    end = last_detection + 3 * LIMIT_FRAMES
+    detections = [server(f) for f in range(last_detection + 1)] + [
+        server(f) for f in range(end, end + 3)
+    ]
+    continuations = [cut(f, 500.0, 400.0) for f in range(last_detection + 1, end)]
+    result = stage.track(detections, times(end + 3, dt=EXACT_DT), continuations)
+    first = result.track(1)
+    assert first.last_frame == last_detection + LIMIT_FRAMES
+    assert flags(first)[last_detection + 1:] == [True] * LIMIT_FRAMES
+    assert result.continuations_used == LIMIT_FRAMES
+    assert result.closed_stale == 1
+    assert [track.track_id for track in result.tracks] == [1, 2]
+    assert result.track(2).first_frame == end
+
+
+def test_a_detection_only_track_closes_as_it_did_before_continuations() -> None:
+    # Seen at frame 0 and next at exactly max_missing later: still open. One
+    # frame later than that: closed, and the return is a new identity.
+    stage = make(**{CONFIG_KEY_MIN_CONFIRM: 1})
+    stamps = times(LIMIT_FRAMES + 2, dt=EXACT_DT)
+    on_time = stage.track([server(0), server(LIMIT_FRAMES)], stamps)
+    late = stage.track([server(0), server(LIMIT_FRAMES + 1)], stamps)
+    assert len(on_time.tracks) == 1
+    assert on_time.closed_stale == 0
+    assert len(late.tracks) == 2
+    assert late.closed_stale == 1
+
+
+@pytest.mark.parametrize(
+    "where",
+    (
+        Point(x=4.5, y=COURT.length / 4.0),  # on the court
+        Point(x=4.5, y=COURT.length),  # on the far baseline: on it is not behind it
+        Point(x=4.5, y=-2.0),  # behind the near baseline
+    ),
+    ids=("on-court", "on-the-far-baseline", "behind-the-near-baseline"),
+)
+def test_a_track_last_detected_anywhere_but_behind_the_far_baseline_is_offered_none(
+    where: Point,
+) -> None:
+    stage = make(**{CONFIG_KEY_MIN_CONFIRM: 1})
+    result = stage.track(
+        [seen(0, 500.0, 400.0, marker=where)], times(2), [cut(1, 500.0, 400.0)]
+    )
+    assert len(result.tracks) == 1
+    assert len(result.tracks[0].observations) == 1
+    assert result.continuations_used == 0
+
+
+def test_a_track_last_detected_behind_the_far_baseline_is_offered_one() -> None:
+    stage = make(**{CONFIG_KEY_MIN_CONFIRM: 1})
+    result = stage.track([server(0)], times(2), [cut(1, 500.0, 400.0)])
+    assert flags(result.tracks[0]) == [False, True]
+    assert result.continuations_used == 1
+
+
+def test_the_baseline_is_judged_on_the_last_detection_not_the_last_observation() -> None:
+    # Detected behind the far baseline, then carried by a continuation whose
+    # court position lies on the court: still offered the next one.
+    stage = make(**{CONFIG_KEY_MIN_CONFIRM: 1})
+    on_court = Point(x=4.5, y=COURT.length / 4.0)
+    result = stage.track(
+        [server(0)], times(3), [cut(f, 500.0, 400.0, marker=on_court) for f in (1, 2)]
+    )
+    assert flags(result.tracks[0]) == [False, True, True]
+    assert result.continuations_used == 2
+
+
+def test_a_track_that_walked_onto_the_court_is_offered_none(stage: PlayerTracker) -> None:
+    # Detected behind the far baseline, then detected on the court: it is the
+    # LAST detection that counts, not any earlier one.
+    on_court = Point(x=4.5, y=COURT.length - 1.0)
+    detections = [server(f) for f in range(3)] + [seen(3, 500.0, 400.0, marker=on_court)]
+    result = stage.track(detections, times(5), [cut(4, 500.0, 400.0)])
+    assert result.tracks[0].last_frame == 3
+    assert result.continuations_used == 0
+
+
+def test_the_far_baseline_comes_from_the_court_the_stage_was_given() -> None:
+    # Two metres behind the standard far baseline is inside a court three
+    # metres longer, so on that court the track is offered nothing.
+    config = StubConfig({**SETTINGS, CONFIG_KEY_MIN_CONFIRM: 1})
+    longer = CourtModel(half_length=COURT.half_length + 1.5)
+    standard = PlayerTracker(config).track([server(0)], times(2), [cut(1, 500.0, 400.0)])
+    given = PlayerTracker(config, court=longer).track(
+        [server(0)], times(2), [cut(1, 500.0, 400.0)]
+    )
+    assert standard.continuations_used == 1
+    assert given.continuations_used == 0
+
+
+def test_on_court_tracks_are_unchanged_by_continuations(stage: PlayerTracker) -> None:
+    # Six near-court players with gaps, and a seated spectator's cut-off box
+    # within reach of each in every frame: the tracks are exactly those of the
+    # same detections without continuations. The rally_0011 failure was the
+    # opposite: on-court tracks latched onto spectators.
+    detections = [
+        seen(f, 200.0 + 150.0 * k, 400.0, marker=Point(x=float(k), y=3.0))
+        for k in range(6)
+        for f in range(12)
+        if (f + k) % 4
+    ]
+    continuations = [
+        cut(f, 200.0 + 150.0 * k, 400.0, marker=behind_far(float(k)))
+        for k in range(6)
+        for f in range(12)
+    ]
+    without = stage.track(detections, times(12))
+    with_them = stage.track(detections, times(12), continuations)
+    assert with_them.tracks == without.tracks
+    assert with_them.continuations_used == 0
+
+
+@pytest.mark.parametrize("fraction, taken", ((0.9, True), (1.1, False)))
+def test_a_continuation_beyond_motion_reach_is_not_taken(fraction: float, taken: bool) -> None:
+    stage = make(**{CONFIG_KEY_MIN_CONFIRM: 1})
+    step = fraction * GATE * HEIGHT
+    result = stage.track([server(0)], times(2), [cut(1, 500.0 + step, 400.0)])
+    assert len(result.tracks) == 1
+    assert len(result.tracks[0].observations) == (2 if taken else 1)
+    assert result.continuations_used == (1 if taken else 0)
+
+
+@pytest.mark.parametrize("fraction, taken", ((0.9, True), (1.1, False)))
+def test_a_continuation_beyond_the_colour_gate_is_not_taken(fraction: float, taken: bool) -> None:
+    stage = make(**{CONFIG_KEY_MIN_CONFIRM: 1})
+    colour = shifted(NEAR_JERSEY, db=fraction * MAX_COLOUR)
+    result = stage.track([server(0)], times(2), [cut(1, 500.0, 400.0, colour=colour)])
+    assert len(result.tracks) == 1
+    assert len(result.tracks[0].observations) == (2 if taken else 1)
+    assert result.continuations_used == (1 if taken else 0)
+
+
+def test_the_continuations_note_counts_those_taken_of_those_given(stage: PlayerTracker) -> None:
+    # Two continuations carry the server; a third, far off, is dropped.
+    detections = [server(f) for f in (0, 1, 2, 5)]
+    continuations = [cut(f, 500.0, 400.0) for f in (3, 4)] + [
+        cut(3, 500.0 + 10 * GATE * HEIGHT, 400.0)
+    ]
+    result = stage.track(detections, times(6), continuations)
+    assert result.continuations_used == 2
+    assert (
+        f"{result.continuations_used} of {len(continuations)} continuations "
+        f"extended a track a detection had started; the rest were dropped, as a "
+        f"continuation never starts one"
+    ) in result.notes
+
+
+def test_the_note_reports_continuations_given_even_when_none_was_taken(
+    stage: PlayerTracker,
+) -> None:
+    # A player on the court is never offered one, so all of them are dropped;
+    # the note still says how many were given.
+    detections = [seen(f, 500.0, 400.0) for f in (0, 1, 2, 4)]
+    continuations = [cut(3, 500.0, 400.0), cut(3, 900.0, 400.0)]
+    result = stage.track(detections, times(5), continuations)
+    assert result.continuations_used == 0
+    assert (
+        f"0 of {len(continuations)} continuations extended a track a detection "
+        f"had started; the rest were dropped, as a continuation never starts one"
+    ) in result.notes
+
+
+# Whether the frame the continuations arrive in also holds a detection, of a
+# player elsewhere on the court: the stage takes a different path for each.
+WITH_A_DETECTION_ELSEWHERE = pytest.mark.parametrize(
+    "elsewhere", (False, True), ids=("empty-frame", "frame-with-a-detection")
+)
+
+
+def _elsewhere(frames: Sequence[int]) -> list[Seen]:
+    """A still player on the court, far out of reach of the server."""
+    return [seen(f, 1100.0, 400.0, marker=Point(x=8.0, y=3.0)) for f in frames]
+
+
+@WITH_A_DETECTION_ELSEWHERE
+def test_a_continuation_won_in_a_close_tie_lowers_the_worst_margin(elsewhere: bool) -> None:
+    # A still server, alone for frames 0-3 (full margins), then only cut off in
+    # frame 4 with two continuations in reach: one 0.2 gates from where he
+    # stood, a rival 0.6 gates the other way. The win is by 0.4 of a gate, and
+    # that close a call caps the confidence like any other match.
+    stage = make(**{CONFIG_KEY_MIN_CONFIRM: 1})
+    unit = SETTINGS[CONFIG_KEY_MAX_SPEED] * EXACT_DT * HEIGHT
+    detections = [server(f) for f in range(4)] + (_elsewhere(range(5)) if elsewhere else [])
+    continuations = [cut(4, 500.0 + 0.2 * unit, 400.0), cut(4, 500.0 - 0.6 * unit, 400.0)]
+    result = stage.track(detections, times(5, dt=EXACT_DT), continuations)
+    assert result.continuations_used == 1
+    assert result.worst_margin == pytest.approx(0.4, abs=1e-9)
+    assert result.worst_margin_frame == 4
+    assert result.confidence == result.worst_margin
+    assert result.median_margin == 1.0
+
+
+@WITH_A_DETECTION_ELSEWHERE
+def test_a_continuation_refused_on_colour_counts_as_a_colour_refusal(elsewhere: bool) -> None:
+    # In reach of the server, in the other team's jersey.
+    stage = make(**{CONFIG_KEY_MIN_CONFIRM: 1})
+    detections = [server(0)] + (_elsewhere(range(2)) if elsewhere else [])
+    result = stage.track(
+        detections, times(2), [cut(1, 500.0, 400.0, colour=FAR_JERSEY)]
+    )
+    assert result.continuations_used == 0
+    assert result.colour_refusals == 1
+    assert any(
+        note.startswith("1 pairs within motion reach were refused") for note in result.notes
+    )
+
+
+def test_no_continuations_given_means_no_continuations_note(stage: PlayerTracker) -> None:
+    result = stage.track([server(f) for f in range(4)], times(4))
+    assert result.continuations_used == 0
+    assert not any("continuation" in note for note in result.notes)
+
+
+def test_every_observation_kept_or_discarded_is_a_detection_or_a_continuation_taken(
+    stage: PlayerTracker,
+) -> None:
+    # A kept server carried by a continuation, and a stranger behind the far
+    # baseline detected once and extended once, who never confirms.
+    player = [server(f, 300.0) for f in (0, 1, 2, 4)]
+    stranger = [server(1, 1000.0)]
+    continuations = [cut(3, 300.0, 400.0), cut(2, 1000.0, 400.0)]
+    result = stage.track(player + stranger, times(5), continuations)
+    kept = sum(len(track.observations) for track in result.tracks)
+    assert result.continuations_used == 2
+    assert kept + result.discarded_observations == (
+        result.detection_count + result.continuations_used
+    )
+    assert result.detection_count == len(player) + len(stranger)
+
+
+def test_a_continuation_in_a_frame_with_no_timestamp_raises(stage: PlayerTracker) -> None:
+    with pytest.raises(TrackError, match="frame 7, which has no timestamp"):
+        stage.track([seen(0, 500.0, 400.0)], times(3), [cut(7, 500.0, 400.0)])
+
+
+def test_a_continuation_with_no_height_raises(stage: PlayerTracker) -> None:
+    flat = Seen(
+        frame_index=1,
+        box=Rect(x=0.0, y=0.0, width=10.0, height=0.0),
+        court_position=Point(x=0.0, y=0.0),
+    )
+    with pytest.raises(TrackError, match="frame 1 has box height 0.0; distances are measured in box heights"):
+        stage.track([seen(0, 500.0, 400.0)], times(2), [flat])
+
+
+def test_a_continuation_with_a_colour_of_another_length_raises(stage: PlayerTracker) -> None:
+    with pytest.raises(
+        TrackError, match="frame 1 has a colour of 3 components where the first had 2"
+    ):
+        stage.track(
+            [seen(0, 500.0, 400.0)], times(2), [cut(1, 500.0, 400.0, colour=(50.0, 38.0, 11.0))]
+        )
+
+
+def test_a_continuation_with_no_colour_raises(stage: PlayerTracker) -> None:
+    with pytest.raises(TrackError, match="frame 1 has no colour"):
+        stage.track([seen(0, 500.0, 400.0)], times(2), [cut(1, 500.0, 400.0, colour=())])
+
+
+def test_reading_continuations_returns_what_was_written(tmp_path: Path) -> None:
+    written = [cut(2, 500.0, 120.0, marker=Point(x=4.5, y=20.0), colour=(12, 30))]
+    path = write_detections(tmp_path / "d.json", [seen(0, 500.0, 400.0)], times(3), written)
+    assert read_continuations(path) == [
+        FileDetection(
+            frame_index=2,
+            box=written[0].box,
+            court_position=Point(x=4.5, y=20.0),
+            appearance=(12.0, 30.0),
+        )
+    ]
+
+
+def test_a_file_without_continuations_reads_as_having_none(tmp_path: Path) -> None:
+    path = write_detections(tmp_path / "d.json", [seen(0, 500.0, 400.0)], times(1))
+    assert "continuations" not in json.loads(path.read_text())
+    assert read_continuations(path) == []
+
+
+def test_a_malformed_continuation_names_the_file(tmp_path: Path) -> None:
+    path = write_detections(tmp_path / "d.json", [seen(0, 500.0, 400.0)], times(1))
+    data = json.loads(path.read_text())
+    data["continuations"] = [{"frameIndex": 0}]
+    path.write_text(json.dumps(data))
+    with pytest.raises(DetectionsFileError, match="holds a malformed continuation") as error:
+        read_continuations(path)
+    assert str(path) in str(error.value)
+    assert "'box'" in str(error.value)
+
+
+def test_reading_continuations_from_a_missing_file_raises_this_module_s_error(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(DetectionsFileError, match="could not be read"):
+        read_continuations(tmp_path / "absent.json")
+
+
+def test_the_cli_passes_the_continuations_to_the_stage(
+    tmp_path: Path, config_file: Path, capsys
+) -> None:
+    # A server detected in frames 0-2 and 5, found only cut off in 3-4.
+    path = write_detections(
+        tmp_path / "d.json",
+        [server(f) for f in (0, 1, 2, 5)],
+        times(6),
+        [cut(f, 500.0, 400.0) for f in (3, 4)],
+    )
+    assert main([str(path), "--config", str(config_file)]) == EXIT_TRACKED
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["continuationsUsed"] == 2
+    assert summary["tracks"][0]["observations"] == 6
+
+
+def test_the_cli_fails_on_a_malformed_continuation(
+    tmp_path: Path, config_file: Path, capsys
+) -> None:
+    path = write_detections(tmp_path / "d.json", [seen(0, 500.0, 400.0)], times(1))
+    data = json.loads(path.read_text())
+    data["continuations"] = [{"frameIndex": 0, "box": "not a box"}]
+    path.write_text(json.dumps(data))
+    assert main([str(path), "--config", str(config_file)]) == EXIT_FAILED
+    assert "holds a malformed continuation" in capsys.readouterr().err
+
+
+def test_describe_reports_the_continuations_used(stage: PlayerTracker) -> None:
+    detections = [server(f) for f in (0, 1, 2, 4)]
+    result = stage.track(detections, times(5), [cut(3, 500.0, 400.0)])
+    assert result.continuations_used == 1
+    assert describe(result)["continuationsUsed"] == result.continuations_used
 
 
 # --- The torso colour seam (appearance.py) ------------------------------------

@@ -5,9 +5,10 @@ The only module in ``src/track`` that imports the config loader. ``main`` lives
 here rather than in ``__main__.py`` so the tests can call it with an argv list
 instead of a subprocess (NFR-R1).
 
-The input is a detections file rather than a dataset file, because the dataset
-schema cannot yet hold an observation that has not been tracked: ``trackId`` is
-required (CONTEXT.md section 7, schema 0.3.0). The file is plain JSON, camelCase
+The input is a detections file rather than a dataset file. Schema 0.3.0 made
+``trackId`` nullable, so the dataset could hold an untracked observation, but
+nothing writes one yet: FR-2's CLI has no ``--write`` (CONTEXT.md section 7;
+this used to say ``trackId`` was required). The file is plain JSON, camelCase
 like the schema, and ``tools/track_players.py`` writes one from FR-2's output::
 
     {
@@ -15,8 +16,12 @@ like the schema, and ``tools/track_players.py`` writes one from FR-2's output::
       "detections": [{"frameIndex": 0,
                       "box": {"x": .., "y": .., "width": .., "height": ..},
                       "courtPosition": {"x": .., "y": ..},
-                      "appearance": [a, b]}, ...]
+                      "appearance": [a, b]}, ...],
+      "continuations": [ same shape as a detection ]
     }
+
+``continuations`` are FR-2's boxes cut off by an occluding edge behind the far
+baseline, which may only extend a track; a file without the key has none.
 
 Every frame is listed, including the ones where nobody was found: an empty frame
 is evidence about the tracks expected in it. ``appearance`` is the torso colour
@@ -87,11 +92,41 @@ def read_detections(path: Path) -> tuple[list[FileDetection], dict[int, float]]:
     return detections, timestamps
 
 
+def read_continuations(path: Path) -> list[FileDetection]:
+    """Return the continuations held in a detections file; none when it has none.
+
+    FR-2's boxes cut off by an occluding edge, stored under ``continuations``
+    in the same record shape as a detection. A file written before they
+    existed has no such key and is read as having none.
+    """
+    try:
+        data = json.loads(Path(path).read_text())
+    except OSError as error:
+        raise DetectionsFileError(f"{str(path)!r} could not be read: {error}") from error
+    except json.JSONDecodeError as error:
+        raise DetectionsFileError(f"{str(path)!r} is not JSON: {error}") from error
+    try:
+        return [
+            FileDetection(
+                frame_index=int(item["frameIndex"]),
+                box=Rect.from_dict(item["box"]),
+                court_position=Point.from_dict(item["courtPosition"]),
+                appearance=tuple(float(value) for value in item["appearance"]),
+            )
+            for item in data.get("continuations", [])
+        ]
+    except (KeyError, TypeError, ValueError) as error:
+        raise DetectionsFileError(
+            f"{str(path)!r} holds a malformed continuation: missing or malformed {error}"
+        ) from error
+
+
 def describe(result: TrackingResult) -> dict[str, Any]:
     """Return a summary of a tracking run. camelCase keys, as the schema uses."""
     return {
         "frameCount": result.frame_count,
         "detectionCount": result.detection_count,
+        "continuationsUsed": result.continuations_used,
         "emptyFrames": result.empty_frames,
         "tracks": [
             {
@@ -141,6 +176,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     try:
         detections, timestamps = read_detections(arguments.detections)
+        continuations = read_continuations(arguments.detections)
     except DetectionsFileError as error:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_FAILED
@@ -148,7 +184,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     path = DEFAULT_CONFIG_PATH if arguments.config is None else arguments.config
     try:
         stage = PlayerTracker(load_config(path))
-        result = stage.track(detections, timestamps)
+        result = stage.track(detections, timestamps, continuations)
     except (ConfigError, TrackError) as error:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_FAILED
