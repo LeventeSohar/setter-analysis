@@ -254,6 +254,18 @@ def _column_at(segment: LineSegment, row: float) -> float:
     return segment.start.x + (segment.end.x - segment.start.x) * (row - segment.start.y) / dy
 
 
+def _wrap_degrees(angle: float) -> float:
+    """Return an angle between two undirected lines, in -90..90 degrees.
+
+    A line has no direction, so a turn of 179 degrees is a turn of -1.
+    """
+    if angle > 90.0:
+        return angle - 180.0
+    if angle <= -90.0:
+        return angle + 180.0
+    return angle
+
+
 def _centre_position(segment: LineSegment, size: Size) -> float:
     """Return where a line crosses the frame's centre, as one number.
 
@@ -763,12 +775,14 @@ class CourtDetector:
     ) -> LineSegment:
         """Return the line a group's fragments lie on, as long as they reach.
 
-        Its angle is the median of the members' angles and its offset the median
-        of their midpoints' distances along the normal, so strays that joined
-        the group cannot tilt or shift it while they are a minority of three or
-        more members (with two members the median is their mean, so a line seen
-        as one fragment is still moved by one stray); its ends are the furthest
-        projections of the members' endpoints onto it. The group's ``extent``,
+        Its angle is the median over every pair of the members' endpoints of the
+        direction from one to the other (a Theil-Sen estimate), and its offset
+        the median of their midpoints' distances along the normal, so strays
+        that joined the group cannot tilt or shift it while they are a minority
+        (about three in ten endpoints for the angle; with two members the
+        offset's median is their mean, so a line seen as one fragment is still
+        moved by one stray); its ends are the furthest projections of the
+        members' endpoints onto it. The group's ``extent``,
         used by the length check, still measures raw endpoints, so a stray can
         lengthen that without lengthening this segment as much. The reassembled line,
         rather than the longest fragment: FR-6/7 intersects these to find
@@ -777,9 +791,25 @@ class CourtDetector:
         fragment sharing the left sideline's rho tilted it from -55 to -43
         degrees, and on rotation_4 two strays 8 px below the far baseline,
         seen in 2 of 15 frames, moved it 8 px.
+
+        Pairs, not the members' own angles, since 2026-12-15: a fragment's
+        endpoints are whole pixels, so a 110 px fragment of a line leaning
+        -0.3 degrees reads either 0 or -0.51, and the median took one or the
+        other line by line. Japan - Oman's camera is rolled about half a degree
+        (-0.34 to -0.61 measured on the paint), so some lines came out level and
+        some tilted, and FR-6/7 refused 67 of 160 clips. Endpoints of fragments
+        far apart along the line resolve the lean finely.
         """
         members = [segment for _, segment in group]
-        theta = math.radians(median(segment.angle_degrees for segment in members))
+        rough = median(segment.angle_degrees for segment in members)
+        endpoints = [point for segment in members for point in (segment.start, segment.end)]
+        turns = [
+            _wrap_degrees(LineSegment(start=a, end=b).angle_degrees - rough)
+            for index, a in enumerate(endpoints)
+            for b in endpoints[index + 1 :]
+            if (a.x, a.y) != (b.x, b.y)
+        ]
+        theta = math.radians(rough + (median(turns) if turns else 0.0))
         along = (math.cos(theta), math.sin(theta))
         normal = (-along[1], along[0])
         offset = median(

@@ -118,6 +118,32 @@ class YoloDetector:
             )
         return found
 
+    def people_and_balls(
+        self, image: Any
+    ) -> tuple[list[tuple[Rect, float]], list[tuple[Rect, float]]]:
+        """Return the people and the balls in one image from a single model call.
+
+        At this detector's confidence; FR-2 drops people under its own
+        threshold, so one call at FR-3's lower one serves both stages. A box
+        under a threshold never suppresses one above it, so FR-2's people are
+        the ones a separate call at its threshold would find.
+        """
+        options: dict[str, Any] = {"verbose": False, "conf": self._confidence}
+        if self._image_size is not None:
+            options["imgsz"] = self._image_size
+        result = self.model(image, **options)[0]
+        names = result.names
+        people: list[tuple[Rect, float]] = []
+        balls: list[tuple[Rect, float]] = []
+        for box in result.boxes:
+            name = names[int(box.cls)]
+            if name not in (PERSON_CLASS, BALL_CLASS):
+                continue
+            left, top, right, bottom = (float(v) for v in box.xyxy[0].tolist())
+            found = (Rect(x=left, y=top, width=right - left, height=bottom - top), float(box.conf))
+            (people if name == PERSON_CLASS else balls).append(found)
+        return people, balls
+
     def describe(self) -> dict[str, Any]:
         """Return what this detector is using, for the run record.
 

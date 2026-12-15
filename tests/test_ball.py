@@ -1038,3 +1038,75 @@ def test_people_still_keeps_only_people(yolo_seam) -> None:
         [FakeBox(0, 0.9, (10.0, 20.0, 60.0, 220.0)), FakeBox(32, 0.7, (1.0, 1.0, 3.0, 3.0))]
     )
     assert detector.people("image") == [(Rect(x=10.0, y=20.0, width=50.0, height=200.0), 0.9)]
+
+
+# -- 11. The YOLO seam's people_and_balls() -----------------------------------
+#
+# One model call answers both FR-2 and FR-3. The claim tested is that the pair
+# it returns is exactly what people() and balls() return separately from the
+# same result, with one call to the model rather than two.
+
+PERSON_BOX = FakeBox(0, 0.9, (10.0, 20.0, 60.0, 220.0))
+BALL_BOX = FakeBox(32, 0.07, (100.0, 50.0, 112.0, 64.0))
+OTHER_BOX = FakeBox(37, 0.8, (0.0, 0.0, 5.0, 5.0))
+
+
+def test_people_and_balls_splits_people_from_balls_and_drops_every_other_class(
+    yolo_seam,
+) -> None:
+    detector = yolo_seam.YoloDetector(confidence=0.05)
+    detector._model = FakeModel([PERSON_BOX, BALL_BOX, OTHER_BOX])
+    people, balls = detector.people_and_balls("image")
+    assert people == [(Rect(x=10.0, y=20.0, width=50.0, height=200.0), 0.9)]
+    assert balls == [(Rect(x=100.0, y=50.0, width=12.0, height=14.0), 0.07)]
+
+
+def test_people_and_balls_agrees_with_people_and_balls_called_separately(yolo_seam) -> None:
+    boxes = [
+        OTHER_BOX,
+        BALL_BOX,
+        PERSON_BOX,
+        FakeBox(0, 0.3, (200.0, 30.0, 240.0, 190.0)),
+        FakeBox(32, 0.5, (300.0, 40.0, 309.0, 49.0)),
+    ]
+    detector = yolo_seam.YoloDetector(confidence=0.05)
+    detector._model = FakeModel(boxes)
+    assert detector.people_and_balls("image") == (
+        list(detector.people("image")),
+        list(detector.balls("image")),
+    )
+
+
+def test_people_and_balls_keeps_the_model_s_order_within_each_class(yolo_seam) -> None:
+    second_person = FakeBox(0, 0.3, (200.0, 30.0, 240.0, 190.0))
+    second_ball = FakeBox(32, 0.5, (300.0, 40.0, 309.0, 49.0))
+    detector = yolo_seam.YoloDetector(confidence=0.05)
+    detector._model = FakeModel([second_ball, second_person, BALL_BOX, PERSON_BOX])
+    people, balls = detector.people_and_balls("image")
+    assert [confidence for _, confidence in people] == [0.3, 0.9]
+    assert [confidence for _, confidence in balls] == [0.5, 0.07]
+
+
+def test_people_and_balls_calls_the_model_once_at_the_detector_s_confidence(
+    yolo_seam,
+) -> None:
+    detector = yolo_seam.YoloDetector(confidence=0.05)
+    model = FakeModel([PERSON_BOX, BALL_BOX])
+    detector._model = model
+    detector.people_and_balls("image")
+    assert model.calls == [{"verbose": False, "conf": 0.05}]
+
+
+def test_people_and_balls_passes_an_image_size_only_when_one_is_given(yolo_seam) -> None:
+    detector = yolo_seam.YoloDetector(confidence=0.05, image_size=960)
+    model = FakeModel([])
+    detector._model = model
+    detector.people_and_balls("image")
+    assert model.calls == [{"verbose": False, "conf": 0.05, "imgsz": 960}]
+
+
+def test_people_and_balls_returns_two_empty_lists_for_an_empty_image(yolo_seam) -> None:
+    detector = yolo_seam.YoloDetector(confidence=0.05)
+    detector._model = FakeModel([OTHER_BOX])
+    assert detector.people_and_balls("image") == ([], [])
+

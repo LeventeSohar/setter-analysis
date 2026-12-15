@@ -34,6 +34,17 @@ never reach.
 The assignment is optimal (``assignment.solve_assignment``), never greedy: two
 players crossing produce frames where the cheapest single pair is the wrong one.
 
+Confirmed tracks are matched before tentative ones
+--------------------------------------------------
+Decided by the developer 2026-12-15, the matching cascade of DeepSORT and
+ByteTrack: each frame the confirmed tracks are assigned first, optimally among
+themselves, and the tentative tracks then optimally among the detections left.
+On rally_0001 the server's arm-raised reading at take-off (frame 121) is
+refused on colour and opens a track; the frame after, that track, predicted in
+place, cost less than his own, whose prediction still carried the jump, took
+him, and his track died. A tentative track is therefore never a competitor of a
+confirmed one, for the margin or for the colour-refusal count.
+
 Colour refuses a match; it never prices one
 -------------------------------------------
 Motion alone swaps identities where near and far players overlap at the net:
@@ -431,16 +442,32 @@ class PlayerTracker:
                 colour_refusals += refused
                 continue
 
-            matches, frame_margins, refused = self._match(live, found, time, far_colour)
-            margins.extend((margin, frame_index) for margin in frame_margins)
-            colour_refusals += refused
-
-            matched_detections = set()
-            for row, column in matches:
-                building = live[row]
-                building.observations.append(found[column])
-                matched_detections.add(column)
-                if building.track_id is None and building.detected() >= self._min_confirm:
+            # Confirmed tracks are matched first and tentative ones take what
+            # is left, so a track opened on one refused frame can never win a
+            # player back from the track that was following him. On rally_0001
+            # the server's arm-raised reading at take-off (frame 121) is refused on colour,
+            # opens a track, and the frame after, that track — predicted in
+            # place — beat his own, whose prediction still carried the jump.
+            matched_detections: set[int] = set()
+            for tier in (
+                [b for b in live if b.track_id is not None],
+                [b for b in live if b.track_id is None],
+            ):
+                left = [column for column in range(len(found)) if column not in matched_detections]
+                matches, frame_margins, refused = self._match(
+                    tier, [found[column] for column in left], time, far_colour
+                )
+                margins.extend((margin, frame_index) for margin in frame_margins)
+                colour_refusals += refused
+                promoted = []
+                for row, column in matches:
+                    building = tier[row]
+                    building.observations.append(found[left[column]])
+                    matched_detections.add(left[column])
+                    if building.track_id is None and building.detected() >= self._min_confirm:
+                        promoted.append(building)
+                # Ids are handed out after the tier, in match order as before.
+                for building in promoted:
                     building.track_id = next_id
                     next_id += 1
 
@@ -667,9 +694,11 @@ class PlayerTracker:
         """Return how clearly one match beat its nearest competitor, 0 to 1.
 
         The competitor is the cheapest other legal option on either side: another
-        detection this track could have taken, or another track that could have
-        taken this detection. A pair refused on colour is no competitor: colour
-        has already told the two apart. The gap is measured as a fraction of
+        detection this track could have taken, or another track of the same tier
+        that could have taken this detection. A tentative track is no competitor
+        of a confirmed one, which is matched first, and a detection a confirmed
+        track took is not offered to the tentative ones. A pair refused on colour
+        is no competitor: colour has already told the two apart. The gap is measured as a fraction of
         this track's gate and capped at 1. With no competitor at all the margin is a full 1,
         not zero: there was genuinely nothing to confuse the player with, which
         is the opposite of FR-6/7's missing evidence.

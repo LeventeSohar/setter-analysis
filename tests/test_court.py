@@ -40,6 +40,7 @@ from src.court.detector import (
     CourtDetector,
     CourtError,
     LineSegment,
+    _wrap_degrees,
 )
 from src.court.perspective import PerspectiveModel, fit
 from src.courtmodel.model import CORNER_LINES, CourtLine, CourtModel
@@ -688,22 +689,36 @@ def test_the_line_runs_to_the_furthest_end_of_its_fragments():
     Changed with the spanning check: this used to add a fragment running the
     whole frame width, 0-1270px, which now overhangs both side lines and is
     rightly refused. It now overhangs the right side line only.
+
+    The two fragments lie 3 px apart in rows and make up half the group each,
+    so the line's angle, a median over pairs of endpoints since 2026-12-15,
+    need not be exactly level: pairs from one row to the other lean a little.
+    Every such pair leans less than the steepest one, 3 px over the 100 px the
+    fragments' left ends are apart, and so does the median; and no endpoint
+    lies more than 3 px off the line. Projecting an end onto a line that
+    leans that much moves it along the row by at most 3 px times the sine of
+    that lean, which is the tolerance. It used to be float precision, which
+    held only while the line came out exactly level.
     """
     rows = court_rows()
     row = rows[CourtLine.NEAR_BASELINE]
     left, _ = court_span(row)
+    offset_rows, stagger = 3.0, 100.0
     frames = frames_of()
     for frame in frames:
-        frame.append(cross(row + 3.0, x0=left + 100.0, x1=1270.0))
+        frame.append(cross(row + offset_rows, x0=left + stagger, x1=1270.0))
     segment = detect(frames).lines[CourtLine.NEAR_BASELINE]
-    assert min(segment.start.x, segment.end.x) == pytest.approx(left)
-    assert max(segment.start.x, segment.end.x) == pytest.approx(1270.0)
+    tolerance = offset_rows * math.sin(math.atan2(offset_rows, stagger))
+    assert min(segment.start.x, segment.end.x) == pytest.approx(left, abs=tolerance)
+    assert max(segment.start.x, segment.end.x) == pytest.approx(1270.0, abs=tolerance)
 
 
 # -- what a group's fragments make of the line ---------------------------------
 #
-# ``_spanning_segment`` documents the line as the median of its members' angles
-# and of their offsets along its normal, with its ends at the furthest
+# ``_spanning_segment`` documents the line's angle as the median direction over
+# every pair of its members' endpoints (since 2026-12-15; it was the median of
+# the members' own angles) and its offset as the median of their offsets along
+# its normal, with its ends at the furthest
 # projections of their endpoints onto it. So a minority of stray fragments
 # that joined a group can neither tilt nor shift it, though they can lengthen
 # it. Each stray test below first checks that the rule it replaced, joining the
@@ -870,6 +885,309 @@ def test_every_line_drawn_whole_in_every_frame_comes_back_as_drawn():
     assert set(detection.lines) == set(drawn)
     for line, segment in drawn.items():
         assert_same_segment(detection.lines[line], segment)
+
+
+# -- a lean finer than one fragment can show ----------------------------------
+#
+# ``_spanning_segment`` says a fragment's endpoints are whole pixels, so a
+# 110 px fragment of a line leaning -0.3 degrees reads either 0 or -0.51, and a
+# median of the fragments' own angles took one or the other; the line's angle
+# is now the median direction between pairs of endpoints, which resolves the
+# lean finely when fragments lie far apart along it. Japan - Oman's camera is
+# rolled -0.34 to -0.61 degrees, measured on the paint.
+
+# The fragment length the docstring's example uses.
+LEAN_FRAGMENT_PIXELS = 110.0
+
+# Between fragments, as where a player stands on the line. Any gap would do;
+# this one gives the near baseline seven fragments.
+LEAN_GAP_PIXELS = 30.0
+
+# The docstring's example, the two ends of the measured roll, and the example
+# leaning the other way.
+SUB_PIXEL_LEANS = (-0.3, -0.34, -0.61, 0.3)
+
+# A floor graphic's edge crossing the line, inside the cross-angle limit and
+# far steeper than any lean above, so an average that let it in would show.
+STRAY_TILT_DEGREES = 4.0
+
+# Two such strays in every frame, against the near baseline's seven fragments:
+# under the docstring's "about three in ten" in every frame and both halves.
+STRAYS_PER_FRAME = 2
+
+# The docstring's bound on the strays the angle withstands.
+ANGLE_BREAKDOWN_FRACTION = 0.3
+
+# Half a pixel: what rounding an endpoint to a whole pixel can move it.
+HALF_PIXEL = 0.5
+
+
+def lean_row(lean_degrees: float, column: float) -> float:
+    """The row of a near baseline leaning ``lean_degrees`` about the frame's centre."""
+    row = court_rows()[CourtLine.NEAR_BASELINE]
+    return row + math.tan(math.radians(lean_degrees)) * (column - FRAME.width / 2.0)
+
+
+def whole_pixel_fragments(lean_degrees: float) -> list[LineSegment]:
+    """The leaning near baseline from side line to side line, broken and rounded.
+
+    Each fragment's ends are the true line's points rounded to whole pixels,
+    as a Hough transform reports them.
+    """
+    left, right = court_span(court_rows()[CourtLine.NEAR_BASELINE])
+    fragments = []
+    column = left
+    while column + LEAN_FRAGMENT_PIXELS <= right:
+        end = column + LEAN_FRAGMENT_PIXELS
+        fragments.append(
+            LineSegment(
+                start=Point(x=round(column), y=round(lean_row(lean_degrees, column))),
+                end=Point(x=round(end), y=round(lean_row(lean_degrees, end))),
+            )
+        )
+        column = end + LEAN_GAP_PIXELS
+    return fragments
+
+
+def court_with_near_baseline(segments: list[LineSegment]) -> list[list[LineSegment]]:
+    """A full court whose near baseline is ``segments`` in every frame."""
+    others = [line for line in court_rows() if line != CourtLine.NEAR_BASELINE]
+    frames = frames_of(include=others)
+    for frame in frames:
+        frame.extend(segments)
+    return frames
+
+
+def one_pixel_lean_degrees() -> float:
+    """One pixel over the near baseline's span: the finest lean whole pixels can express across it."""
+    left, right = court_span(court_rows()[CourtLine.NEAR_BASELINE])
+    return math.degrees(math.atan2(1.0, right - left))
+
+
+def row_on(segment: LineSegment, column: float) -> float:
+    """Return the row where a near-horizontal segment's line crosses a column."""
+    slope = (segment.end.y - segment.start.y) / (segment.end.x - segment.start.x)
+    return segment.start.y + slope * (column - segment.start.x)
+
+
+def tilted_strays(lean_degrees: float) -> list[LineSegment]:
+    """Fragments crossing the leaning line at ``STRAY_TILT_DEGREES``, centred on it."""
+    left, right = court_span(court_rows()[CourtLine.NEAR_BASELINE])
+    rise = math.tan(math.radians(STRAY_TILT_DEGREES)) * LEAN_FRAGMENT_PIXELS / 2.0
+    strays = []
+    for index in range(STRAYS_PER_FRAME):
+        centre = left + (right - left) * (index + 1) / (STRAYS_PER_FRAME + 1)
+        middle = lean_row(lean_degrees, centre)
+        strays.append(
+            LineSegment(
+                start=Point(x=round(centre - LEAN_FRAGMENT_PIXELS / 2.0), y=round(middle - rise)),
+                end=Point(x=round(centre + LEAN_FRAGMENT_PIXELS / 2.0), y=round(middle + rise)),
+            )
+        )
+    return strays
+
+
+@pytest.mark.parametrize("lean", SUB_PIXEL_LEANS)
+def test_no_whole_pixel_fragment_can_show_a_sub_pixel_lean(lean: float):
+    """Precondition: each fragment, and so their median, misses the lean."""
+    fragments = whole_pixel_fragments(lean)
+    tolerance = one_pixel_lean_degrees()
+    assert len(fragments) > 2
+    for fragment in fragments:
+        assert abs(fragment.angle_degrees - lean) > tolerance
+    angles = sorted(fragment.angle_degrees for fragment in fragments)
+    middle = len(angles) // 2
+    fragment_median = (
+        angles[middle] if len(angles) % 2 else (angles[middle - 1] + angles[middle]) / 2.0
+    )
+    assert abs(fragment_median - lean) > tolerance
+
+
+@pytest.mark.parametrize("lean", SUB_PIXEL_LEANS)
+def test_a_lean_finer_than_a_fragment_shows_is_recovered_to_one_pixel_across_the_court(
+    lean: float,
+):
+    """The line leans as the paint does, though none of its fragments can say so."""
+    detection = detect(court_with_near_baseline(whole_pixel_fragments(lean)))
+    assert detection.is_resolved
+    line = detection.lines[CourtLine.NEAR_BASELINE]
+    assert line.angle_degrees == pytest.approx(lean, abs=one_pixel_lean_degrees())
+
+
+@pytest.mark.parametrize("lean", SUB_PIXEL_LEANS)
+def test_a_sub_pixel_lean_puts_both_corners_within_half_a_pixel(lean: float):
+    """Where the line meets each side line, the row is the paint's to rounding."""
+    detection = detect(court_with_near_baseline(whole_pixel_fragments(lean)))
+    line = detection.lines[CourtLine.NEAR_BASELINE]
+    for column in court_span(court_rows()[CourtLine.NEAR_BASELINE]):
+        assert row_on(line, column) == pytest.approx(
+            lean_row(lean, column), abs=HALF_PIXEL
+        )
+
+
+@pytest.mark.parametrize("lean", SUB_PIXEL_LEANS)
+def test_the_tilted_strays_are_a_minority_an_average_would_follow(lean: float):
+    """Precondition: under three in ten members, yet enough to tilt a mean."""
+    fragments = whole_pixel_fragments(lean)
+    strays = tilted_strays(lean)
+    members = fragments + strays
+    assert len(strays) / len(members) < ANGLE_BREAKDOWN_FRACTION
+    mean_angle = sum(member.angle_degrees for member in members) / len(members)
+    assert abs(mean_angle - lean) > one_pixel_lean_degrees()
+    # They join the line's group: their middles lie on it, inside the merge tolerance.
+    for stray in strays:
+        assert abs(stray.midpoint.y - lean_row(lean, stray.midpoint.x)) < DEFAULTS[
+            CONFIG_KEY_MERGE_TOLERANCE
+        ]
+
+
+@pytest.mark.parametrize("lean", SUB_PIXEL_LEANS)
+def test_a_minority_of_tilted_strays_does_not_tilt_a_sub_pixel_lean(lean: float):
+    """Two crossing fragments in every frame leave the lean where the paint has it."""
+    frames = court_with_near_baseline(whole_pixel_fragments(lean) + tilted_strays(lean))
+    detection = detect(frames)
+    assert detection.is_resolved
+    line = detection.lines[CourtLine.NEAR_BASELINE]
+    assert line.angle_degrees == pytest.approx(lean, abs=one_pixel_lean_degrees())
+
+
+# -- a near-vertical side line, across the -90/90 wrap ------------------------
+#
+# Angles are undirected and kept in (-90, 90], so a near-vertical line's pairs
+# of endpoints read either just under 90 or just over -90: the same direction,
+# 180 degrees apart as numbers. ``_wrap_degrees`` turns each pair's difference
+# from the rough angle back into a small turn.
+
+# A vertical right side line, its paint one pixel wide: Hough reports the
+# column on either side of it, ``RIGHT_EDGE_COLUMN`` or the next.
+RIGHT_EDGE_COLUMN = 1000.0
+VERTICAL_TRUE_COLUMN = RIGHT_EDGE_COLUMN + HALF_PIXEL
+
+# The rows it spans: inside the frame, around every cross line's row.
+VERTICAL_TOP_ROW = 300.0
+VERTICAL_BOTTOM_ROW = 700.0
+VERTICAL_FRAGMENT_PIXELS = 80.0
+VERTICAL_GAP_PIXELS = 20.0
+
+# Per frame, cycled: the columns a fragment runs from at its bottom to its top.
+VERTICAL_CASES = {
+    # The paint's two edges in alternate frames, every fragment exactly vertical.
+    "edges_in_alternate_frames": (
+        (RIGHT_EDGE_COLUMN, RIGHT_EDGE_COLUMN),
+        (RIGHT_EDGE_COLUMN + 1.0, RIGHT_EDGE_COLUMN + 1.0),
+    ),
+    # Every fragment one pixel off vertical, rounding the half-pixel column
+    # up at its bottom and down at its top.
+    "each_fragment_one_pixel_off": ((RIGHT_EDGE_COLUMN + 1.0, RIGHT_EDGE_COLUMN),),
+}
+
+
+def vertical_right_side_frames(columns: tuple[tuple[float, float], ...]) -> list[list[LineSegment]]:
+    """A court whose right side line is vertical, its cross lines spanning to it."""
+    frames = []
+    for index in range(len(frames_of())):
+        bottom_x, top_x = columns[index % len(columns)]
+        segments = [left_side()]
+        row = VERTICAL_BOTTOM_ROW
+        while row - VERTICAL_FRAGMENT_PIXELS >= VERTICAL_TOP_ROW:
+            segments.append(
+                LineSegment(
+                    start=Point(x=bottom_x, y=row),
+                    end=Point(x=top_x, y=row - VERTICAL_FRAGMENT_PIXELS),
+                )
+            )
+            row -= VERTICAL_FRAGMENT_PIXELS + VERTICAL_GAP_PIXELS
+        for cross_row in court_rows().values():
+            segments.append(
+                cross(cross_row, x0=side_column(left_side(), cross_row), x1=VERTICAL_TRUE_COLUMN)
+            )
+        frames.append(segments)
+    return frames
+
+
+@pytest.mark.parametrize("case", sorted(VERTICAL_CASES))
+def test_the_vertical_side_lines_pairs_read_either_side_of_the_wrap(case: str):
+    """Precondition: every fragment leans the right side line's way, and pairs straddle 90."""
+    frames = vertical_right_side_frames(VERTICAL_CASES[case])
+    fragments = [
+        segment
+        for frame in frames
+        for segment in frame
+        if abs(segment.angle_degrees) >= DEFAULTS[CONFIG_KEY_MIN_SIDE_ANGLE]
+        and segment != left_side()
+    ]
+    assert all(fragment.angle_degrees > 0.0 for fragment in fragments)
+    rising_right = LineSegment(
+        start=Point(x=RIGHT_EDGE_COLUMN, y=VERTICAL_BOTTOM_ROW),
+        end=Point(x=RIGHT_EDGE_COLUMN + 1.0, y=VERTICAL_TOP_ROW),
+    )
+    rising_left = LineSegment(
+        start=Point(x=RIGHT_EDGE_COLUMN + 1.0, y=VERTICAL_BOTTOM_ROW),
+        end=Point(x=RIGHT_EDGE_COLUMN, y=VERTICAL_TOP_ROW),
+    )
+    assert rising_right.angle_degrees < -DEFAULTS[CONFIG_KEY_MIN_SIDE_ANGLE]
+    assert rising_left.angle_degrees > DEFAULTS[CONFIG_KEY_MIN_SIDE_ANGLE]
+
+
+@pytest.mark.parametrize("case", sorted(VERTICAL_CASES))
+def test_a_vertical_side_line_comes_out_vertical_across_the_wrap(case: str):
+    """Both ends land within half a pixel of the column midway between its edges."""
+    detection = detect(vertical_right_side_frames(VERTICAL_CASES[case]))
+    assert detection.is_resolved
+    line = detection.lines[CourtLine.RIGHT_SIDELINE]
+    for end in (line.start, line.end):
+        assert end.x == pytest.approx(VERTICAL_TRUE_COLUMN, abs=HALF_PIXEL)
+
+
+# -- _wrap_degrees ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("angle", "expected"),
+    [
+        (0.0, 0.0),
+        (45.0, 45.0),
+        (-45.0, -45.0),
+        (89.5, 89.5),
+        (-89.5, -89.5),
+        # The two ends of the range: 90 is kept and -90 becomes 90, as
+        # ``LineSegment.angle_degrees`` keeps a vertical at 90.
+        (90.0, 90.0),
+        (-90.0, 90.0),
+        (90.5, -89.5),
+        (-90.5, 89.5),
+        # The docstring's example: a turn of 179 is a turn of -1.
+        (179.0, -1.0),
+        (-179.0, 1.0),
+        (180.0, 0.0),
+        (-180.0, 0.0),
+    ],
+)
+def test_wrap_degrees_maps_a_turn_between_undirected_lines_into_the_range(
+    angle: float, expected: float
+):
+    assert _wrap_degrees(angle) == pytest.approx(expected)
+
+
+def test_wrap_degrees_agrees_with_a_segments_angle_about_a_vertical():
+    """A vertical is 90, never -90, in both, so a wrapped turn and a segment's angle compare."""
+    vertical = LineSegment(start=Point(x=0.0, y=1.0), end=Point(x=0.0, y=0.0))
+    assert vertical.angle_degrees == 90.0
+    assert _wrap_degrees(-90.0) == vertical.angle_degrees
+
+
+def test_wrap_degrees_returns_the_same_line_within_the_range():
+    """Any difference of two angles in the range comes back in (-90, 90], a whole turn of a line away.
+
+    Two angles in (-90, 90] differ by less than 180 either way, so the sweep
+    covers every input the stage can give it, a tenth of a degree apart.
+    """
+    for tenths in range(-1799, 1800):
+        angle = tenths / 10.0
+        wrapped = _wrap_degrees(angle)
+        assert -90.0 < wrapped <= 90.0, angle
+        turns = (wrapped - angle) / 180.0
+        assert turns == pytest.approx(round(turns)), angle
 
 
 # -- rejection ----------------------------------------------------------------

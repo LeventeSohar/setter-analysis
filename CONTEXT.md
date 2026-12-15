@@ -6,7 +6,7 @@ top. It is the only thing the assistant knows about the repo. If it is out of
 date, the code you get back will be wrong — update it at the end of every module
 chat (see section 9).
 
-**Schema version:** 0.4.0 · **Last updated:** 2026-12-14
+**Schema version:** 0.4.0 · **Last updated:** 2026-12-15
 
 > **Verified 2026-12-11 against commit `cc032a2` on `origin/main`**, by running
 > the suite with and without OpenCV and collecting every test file. Every count
@@ -260,7 +260,8 @@ src/
     detector.py      PlayerDetector + Detection + DetectionResult
                      + Detector Protocol + ConfigLike + DetectError;
                      continuations cut off at an occluding edge          461
-    yolo.py          YoloDetector — a YOLO seam                          113
+    yolo.py          YoloDetector — a YOLO seam; people_and_balls,
+                     one model call for both                            167
     images.py        load_frames + FrameError — a cv2 seam                50
     ball.py          BallTracker + BallTrack + BallCandidate + BallResult
                      + BallFinder + apply_ball; FR-3, the ball's path    315
@@ -273,7 +274,8 @@ src/
                      + TrackingResult + DetectionLike + ConfigLike
                      + TrackError; refuses a match on torso colour;
                      extends tracks with FR-2's continuations; the far
-                     half's colour for a server                         843
+                     half's colour for a server; confirmed tracks matched
+                     before tentative ones (2026-12-15)                 872
     assignment.py    solve_assignment — Hungarian, pure Python           123
     appearance.py    TorsoColour — a cv2 seam, torso CIELAB (a*, b*)     133
     cli.py           main + describe + read_detections + read_continuations;
@@ -338,6 +340,10 @@ tools/
   import_clips.py    moves cut clips from data/inbox/<folder> into the corpus:
                      checksum, rally frames from the cuts, a clips.csv row
                      with the labels empty                                   137
+  run_corpus.py      the whole chain over corpus/clips.csv, clip by clip:
+                     frames read from the .mp4, one YOLO pass for people and
+                     ball cached in data/derived/<clip>/raw.json, resumable,
+                     data/derived/corpus_run.csv beside the labels       361
   track_players.py   FR-4 -> FR-6/7 -> FR-2 on consecutive frames, measures
                      torso colour, writes a detections file for FR-5;
                      --tracks writes FR-5's tracks for FR-8;
@@ -348,17 +354,18 @@ tests/                               tests  lines
   test_courtmodel.py                   262    681
   test_serve_receive_fixture.py        229    711
   test_rotation.py                     217   1447
-  test_track.py                        267   2256
+  test_track.py                        275   2439
   test_setter.py                       139   1377
   test_rotation_fixture.py             154    338
   test_teams.py                        123   1142
   test_config.py                       120    471
-  test_court.py                        325   2043
+  test_court.py                        364   2361
   test_calibration.py                   99   1051
   test_clip.py                          61    535
   test_serve.py                        107   1006
   test_setcontact.py                   178   1205
-  test_ball.py                         129   1040
+  test_ball.py                         136   1112
+  test_run_corpus.py                    55    732
   test_detect.py                        90    863
   test_conventions.py                   53    592
   test_notation.py                      28     78
@@ -383,7 +390,7 @@ requirements.txt     the partial pip freeze — iniconfig, packaging, pluggy,
                      2026-12-10. See section 7
 ```
 
-**2663 tests, all passing.** Without OpenCV: **2579 pass and 84 skip, no
+**2771 tests, all passing.** Without OpenCV: **2687 pass and 84 skip, no
 failures and no collection errors** — checked by uninstalling it, not by reading
 the code. Both runs in `.venv`, now a native arm64 Python 3.12.
 
@@ -833,7 +840,7 @@ used to say FR-2's output went to FR-5 with no conversion at all.)
 | **FR-4 refuses a labelling that changes with the frames sampled** | decided by the developer 2026-12-14. The frames are labelled whole and as even and odd halves; a line either half misses, adds, or places more than `court.merge_tolerance_pixels` off (at the frame's centre) makes the detection unresolved, confidence zero, lines kept. The tolerance became its own key, `court.max_sample_disagreement_pixels` (5.0), the same day, by the developer's decision for single responsibility: correct labellings of both clips stay within 1.8 px, every wrong one has a line 13.7 px or more away. With the span check turned off it refused all 14 wrong labellings across tolerances 6-14 and samplings of both clips, and two correct ones; with it on, none. One frame scores zero, as FR-6/7 scores a calibration with nothing held out |
 | `court.merge_tolerance_pixels` 14 -> 10 | rally_0011's far baseline (row 304) merged into the net's edge (centre 289) at 14. Every sampling of both clips labels correctly from 6 to 12. It only clusters fragments now: the split-sample check and the side-line band each have their own key (`court.max_sample_disagreement_pixels`, `court.side_line_band_margin_pixels`), both by the developer's decision 2026-12-14 for single responsibility. The band margin keeps the 10 px it had: court lines sit 8 px or more inside the band on both clips, and the net and banner 6-10 px outside it pass and are refused by the span check |
 | Line length is checked on the reassembled extent, never on a fragment | filtered per fragment, real sidelines were discarded at 124-176 px against a 192 px minimum while the real line was 466 px |
-| A candidate line is represented by its members' median angle and median offset, its ends their furthest projections onto it | FR-6/7 intersects these for corners. **Changed 2026-12-14**: it was the segment joining the two furthest endpoints, and one stray fragment then defined the line. On rotation_3 a near-vertical fragment sharing the left sideline's rho tilted it from -55 to -43 degrees; on rotation_4 two strays seen in 2 of 15 frames moved the far baseline 8 px; FR-4's split check refused both. With the median both resolve, rotation_2 and rotation_6 move by at most 2 px, and every held-out line on all four lands within 0.1 m. Holds while strays are a minority of three or more members |
+| A candidate line is represented by the median direction over pairs of its members' endpoints (since 2026-12-15; the members' median angle before) and their median offset, its ends their furthest projections onto it | **Pairs, 2026-12-15**: a fragment's endpoints are whole pixels, so a 110 px fragment reads a -0.3 degree lean as 0 or -0.51 and the median rounded line by line. Japan - Oman's camera is rolled about half a degree (-0.34 to -0.61 measured on the paint of rally_0080, independently of FR-4), so some lines came out level and some tilted; resolved clips there went from 65 to 129 of 160, USA - Brazil stayed 135 of 135 (worst held-out line median 0.078 -> 0.089 m), the six labelled clips within 0.11 m. Breakdown falls from half the members to about three in ten endpoints. FR-6/7 intersects these for corners. **Changed 2026-12-14**: it was the segment joining the two furthest endpoints, and one stray fragment then defined the line. On rotation_3 a near-vertical fragment sharing the left sideline's rho tilted it from -55 to -43 degrees; on rotation_4 two strays seen in 2 of 15 frames moved the far baseline 8 px; FR-4's split check refused both. With the median both resolve, rotation_2 and rotation_6 move by at most 2 px, and every held-out line on all four lands within 0.1 m. Holds while strays are a minority of three or more members |
 | FR-4 confidence is the smallest of coverage, weakest frame support, and fit agreement | the three ways the answer can be wrong |
 | A line the model can place but did not see is reported in `missing`, never in `lines` | inference must never be mistaken for detection |
 
@@ -901,6 +908,7 @@ used to say FR-2's output went to FR-5 with no conversion at all.)
 | The track's reference colour is the median over the whole track | a recent window lets a run of readings through an overlapping body walk the reference to the other team — the swap again, only slower |
 | Colour is (a*, b*) without lightness, the median over a torso band | shadow changes lightness and not the jersey; the median ignores a ball or a neighbour's arm in the crop |
 | The colour is measured by the composition root, not the tracker | FR-5's stage logic stays pixel-free and tested with no image; `appearance.py` is the one cv2 seam |
+| **Confirmed tracks are matched before tentative ones** | decided by the developer 2026-12-15 ("fix the tracker"), the matching cascade of DeepSORT and ByteTrack. Each tier is still an optimal assignment, so this does not reverse "optimal, not greedy": that row is about pairs within one assignment. On rally_0001 the server's arm-raised reading at take-off (frame 121, (-4, 14), 22 from his team's colour) is refused on colour and opens a track; the frame after, that track, predicted in place, beat his own, whose prediction still carried the jump, and his track died, so FR-29 found no serve. With the cascade: serve 131, set 194, and rally_0011's set resolves at 213 (7.1 s, the developer's 7 s), unresolved until now. Tracks fall from 63 to 47 (rally_0001) and 132 to 110 (rally_0011). The named setter checked by eye at the set on 0001, 0011 and 0031 |
 | A fragment is preferred to a swap | a gate refusing a genuine match leaves a visible break; a swap is silent |
 
 **FR-8, 2026-12-11.**
@@ -1026,6 +1034,12 @@ which describe the retired libero-and-slots method and are kept as history.
 | **Japan's libero cannot be told from Japan's jersey** | FR-8, FR-10 on Japan - Oman clips with Japan near | Japan plays in white with a black libero, both neutral in (a*, b*) since lightness is ignored; FR-8 gives the libero Japan's team and FR-10 counts him as a setter candidate. Clips kept and noted |
 | **The import's cut detector reads LED board changes as cuts** | `tools/import_clips.py`, the corpus's rally frames | rally_0050 has three false cuts from the board and its rally range came out 199-344 instead of about 15-344; 14 clips with other than two cuts are flagged `CHECK:` in `clips.csv` |
 | **The camera can move mid-rally** | FR-4 (one calibration per clip) on such clips | USA - Brazil rally_0070 pans and zooms at frames 110-130; section 1's static-camera constraint does not hold there. Flagged |
+| **FR-29 takes a high toss for the contact when the hit is behind the board** | FR-29 on rally_0022 and any server who hits from behind the board | contact 156 against 165-166 by eye: the arm is highest at the toss (box top row 77), and at the hit his box is cut at the board's edge. The server's track is unbroken 130-172. FR-30 is then unresolved there (the setter unseen at the reversal at 194), where the developer says no setter contact |
+| **The chain is fragile to sub-grey-level pixel differences** | every result on the corpus | the rally_0001 case is fixed by the matching cascade (section 6), 2026-12-15; the fragility itself is not. Found 2026-12-15 by `tools/run_corpus.py`: rally_0001's frames decoded from the `.mp4` differ from the old extracted PNGs by 0.78 grey levels on average, and on frame 120 YOLO's server box is 199 px tall against 210. That breaks the server's track at take-off (track 10 ends at 120, 15 starts at 121 airborne), so FR-29 finds no serve and nothing after it runs. rally_0022's serve moves from 166 to 156 the same way. The `.mp4` decode is now the reference; every earlier result came from the PNGs |
+| **FR-29 finds no serve on most of the corpus** | everything after FR-29 on 217 of 262 calibrated clips | found by the corpus run 2026-12-15: 90 of 135 USA - Brazil and all 127 calibrated Japan - Oman clips. Not investigated; the six labelled clips are among those that run |
+| **FR-6/7 checks a held-out line at its detected ends** | FR-6/7 confidence | the ends can run past the side lines (to x=0 on some far baselines), where a small tilt is largest. Measured with the old FR-4 angle: checking between the side lines instead resolved 75 Japan - Oman clips rather than 65 and lost rally_0111; not remeasured since |
+| **Japan - Oman: 30 clips still uncalibrated** | those clips | 19 refused by FR-4 (mostly the split-sample check on a far attack line seen in under 60% of frames, rally_0029), the rest a missing line or a held-out line over 0.25 m. rally_0144 resolved only with the old angle: flat fragments of the far baseline outside the court outvote the lean |
+| Two staggered parallel fragments tilt a line; an exactly vertical fragment reads +90 | FR-4 | found by the test-author 2026-12-15. Half a group on each edge of a painted line, offset along it, tilts it 0.074 degrees in a synthetic case; an exactly vertical left-sideline fragment would be grouped with right-leaning ones. Neither seen on footage |
 | A libero fragment FR-8 did not mark LIBERO still vetoes | FR-10 | the skip goes by role. Asserted by a test, accepted by the developer 2026-12-14 |
 | **FR-10's "before" has no time limit** | FR-10 | it runs from the formation's first frame to contact, so a clip that opens on a walk-in puts the walk into the start median. Accepted by the developer 2026-12-12 until a second clip shows it |
 | **A jumpless serve is not handled** | FR-29, any clip with a standing float serve | reports unresolved by decision, accepted 2026-12-12 until a clip with one exists; FR-10 then falls back to the window from the formation's first frame. The hand's highest point while behind the baseline is the candidate method, unmeasured |
@@ -1236,6 +1250,9 @@ being asked.
 | 2026-12-11 | **Committed and pushed as `cc032a2`** by the developer: FR-8, the libero and floor-wiper decisions, and this file. Without the `Co-Authored-By` trailer; see section 7. Suite rerun on the commit: 1325 passed. |
 | 2026-12-14 | **Committed and pushed as `42a7eab`** by the developer: FR-9's serve-receive extension, FR-10 with the runner veto, FR-29, schema 0.3.0, FR-2's far margin. Without the `Co-Authored-By` trailer; see section 7. |
 | 2026-12-14 | **Committed as `a84c591`** by the developer: FR-5's far colour and confirmed-only continuations, FR-8's past-a-team colour, FR-10 rebuilt on movement, FR-4's median-fitted lines, FR-29's choice among jumps, FR-3, FR-30 and schema 0.4.0. Without the `Co-Authored-By` trailer, the sixth such commit. |
+| 2026-12-15 | **FR-4 takes a line's angle as the median over pairs of its fragments' endpoints**, by the developer's request to get the Japan - Oman clips calibrating. The first corpus run left 93 of 157 runnable Japan - Oman clips uncalibrated: 67 under `calibration.min_confidence` (worst held-out line 0.25-0.58 m, the far attack line in 51), 20 refused by FR-4, 6 missing a line. Found by drawing them: the court sat on the paint, but some cross lines came out level and some at -0.51 degrees, one whole-pixel step over a fragment; the paint itself leans -0.34 to -0.61 (camera roll), measured on rally_0080's pixels. With the pair median: **30 uncalibrated, 127 calibrated** (one lost, rally_0144, whose far baseline's flat fragments left of the court outvote the lean); USA - Brazil 135 of 135 as before, and every stage result on it unchanged but rally_0074, which now finds its serve. The six labelled clips unchanged. **All 127 newly calibrated Japan - Oman clips stop at FR-29 with no serve**, as do 90 of 135 USA - Brazil (section 7). `tests/test_court.py` 325 -> 364 by the test-author agent; it found the one stale test's tolerance assumed a level line. 7 mutations all killed. **2771 tests passing** (2687 + 84 skipped without OpenCV). Not committed. |
+| 2026-12-15 | **FR-5 matches confirmed tracks before tentative ones**, by the developer's request to fix the tracker before the corpus run. The cause, found by rebuilding FR-5's input from the runner's cache: rally_0001's server's arm-raised reading at take-off (frame 121) is refused on colour, opens a track, and the frame after that track wins him on motion cost. Now: rally_0001 serve 131, set 194 again; rally_0011's set resolves at 213 for the first time (7.1 s, the developer's 7 s); rally_0003, 0031 unchanged; tracks 63 -> 47 and 132 -> 110 on 0001 and 0011. The named setter checked by eye at the set on all three. rally_0022's serve stays at 156 (FR-29's toss, section 7). Colour refusals are counted per tier now, so section 13's 7398 for rally_0001 is no longer what FR-5 reports. 8 tests added to `tests/test_track.py` by the test-author agent, which also found the module and `_margin` docstrings silent or inaccurate about the tiers (fixed). 7 mutations all killed. **2732 tests passing** (2648 + 84 skipped without OpenCV, cv2 blocked by an import hook raising `ModuleNotFoundError` because the corpus run was using it; a hook raising plain `ImportError` gives 84 false errors). Not committed. |
+| 2026-12-15 | **`tools/run_corpus.py`: the pipeline runs over the corpus**, by the developer's request. Frames from the `.mp4`, no PNGs; one YOLO pass at `ball.min_confidence` serves FR-2 and FR-3 (`YoloDetector.people_and_balls`), measured first: on 40 frames of both matches the people above 0.2 are identical to FR-2's own pass. The pass and torso colours are cached per clip, keyed by checksum, rally frames, weights and the keys the pass reads (the test-author found the first version keyed on neither); summaries skip a clip unless the config changes or `--force`; one clip's exception is recorded and the run goes on. About 30 s a clip, nearly all YOLO, so 281 runnable clips take about 2.3 h and 3 MB each; a rerun after a threshold change takes seconds. On the six labelled clips: rally_0003 (no setter contact), 0031 (set 194) and 0011 (unresolved) as before; rally_0020 fails at FR-29 as accepted; **rally_0001 and 0022 differ from the PNG runs** (section 7). `tests/test_run_corpus.py` (55) and 6 tests in `test_ball.py` by the test-author agent. 14 mutations all killed. **2724 tests passing** (2640 + 84 skipped without OpenCV). Not committed. |
 | 2026-12-15 | **295 clips imported** into the corpus by a new tool, `tools/import_clips.py`: the rest of USA - Brazil (129 new; the 6 already in the corpus matched byte for byte and were skipped) and Japan - Oman (160), the developer's cuts. `clips.csv` gains `near_team` (teams swap ends); `matches.csv` lists both teams' jerseys and liberos. Found: Japan's white jersey and black libero look alike to the colour measure; LED board changes read as cuts (rally_0050); the camera moves mid-rally on rally_0070. 14 clips flagged for review. No stage changed. |
 | 2026-12-14 | **Clip corpus created**, by the developer's go-ahead after a plan for 100 clips (400 would need frames read from the `.mp4` instead of 0.5-1 GB of PNGs per clip, one YOLO pass for people and ball, a cached, resumable runner). `corpus/` holds `matches.csv`, `clips.csv` and a README with the eligibility rules, including colour: different hues, since lightness is ignored, and a third hue for the libero. The six clips moved from `rotation_<n>` back to their rally numbers under `data/matches/usa-bra-vnl2026/clips/`, checksums verified, frames to `data/derived/`; the developer's labels are in `clips.csv`. Usage examples in four files updated to the new paths. No code changed; 2663 tests passing. Not committed. |
 | 2026-12-14 | **FR-30, set contact, built** (`src/setcontact/`), with **schema 0.4.0** (`setContact`, `setterTouched`), by the developer's approval. A reversal of FR-3's ball path is the set when the ball is at the setter's hands. On the six rotation clips it matches the developer's ground truth on five (contacts at 194, 232 and 194 against 6, 7 and 6 s; no setter contact on rotation_1 and 4) and is unresolved on rotation_6, whose setter track ends before the set. 6 `set.*` keys; 12 fixture files regenerated for the version. `tests/test_setcontact.py` (178) and 0.4.0 tests in `test_dataset.py` by the test-author agent; it found the equal-rows tie going to the later frame (fixed). 14 mutations all killed. **2663 tests passing** (2579 + 84 skipped without OpenCV), 61 config keys with 4 unset. Not committed. |
@@ -1419,6 +1436,14 @@ been tested on another.
 6. `_spans` takes the *smaller* of the two overhangs. Take the larger and the
    far baseline, whose extent runs past its corner on one side (section 7), is
    refused.
+
+**`src/court/detector.py`, one more since 2026-12-15.**
+
+7. `_spanning_segment` subtracts the members' median angle before taking the
+   pairs' median, and wraps each difference with `_wrap_degrees`. Take raw
+   pair angles instead and a near-vertical side line's pairs split across
+   -90/90, and the median lands mid-way. It is also O(n^2) in a group's
+   endpoints.
 
 **Two scaling concerns in the same file.** `_fit_cross_lines` is
 `O(C(n,k) · C(5,k))`, fine at six candidates and unguarded at twenty. `_extent`

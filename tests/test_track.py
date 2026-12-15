@@ -1230,6 +1230,189 @@ def test_the_colour_gate_is_read_from_config() -> None:
     assert result.colour_refusals == 0
 
 
+# --- Confirmed tracks are matched before tentative ones ----------------------
+#
+# A tentative track is one that has not yet reached
+# ``track.min_confirm_observations``. Confirmed tracks are offered a frame's
+# detections first and tentative ones take what is left, so a track opened on a
+# single refused reading cannot win the player back from the track following
+# him. Within each tier the assignment is still optimal.
+
+# A colour reading beyond the limit from the near jersey (refused by the track
+# following the player) that is within the limit of a later reading which the
+# track still accepts: the arm-raised frame at a server's take-off, in miniature.
+REFUSED_READING = shifted(NEAR_JERSEY, db=1.2 * MAX_COLOUR)
+RECOVERED_READING = shifted(NEAR_JERSEY, db=0.6 * MAX_COLOUR)
+
+
+def _refused_take_off(stage: PlayerTracker) -> tuple[TrackingResult, list[Seen], Seen]:
+    """A player rising half a gate a frame for three frames, then stopping.
+
+    Frame 3's reading is refused on colour and opens a tentative track where he
+    stopped; frame 4 finds him there again in a colour his own track accepts.
+    Returns the result, his three confirming detections and frame 4's detection.
+    """
+    needed = SETTINGS[CONFIG_KEY_MIN_CONFIRM]
+    step = 0.5 * GATE * HEIGHT
+    rising = [
+        seen(f, 500.0, 400.0 - f * step, marker=Point(x=1.0, y=float(f))) for f in range(needed)
+    ]
+    peak = 400.0 - (needed - 1) * step
+    refused = seen(needed, 500.0, peak, marker=Point(x=9.0, y=9.0), colour=REFUSED_READING)
+    back = seen(needed + 1, 500.0, peak, marker=Point(x=1.0, y=99.0), colour=RECOVERED_READING)
+
+    # The premise, from outside the stage: the reading in frame 3 is refused by
+    # his track and accepted by the track it opens, and frame 4's reading is
+    # legal for both.
+    assert math.dist(NEAR_JERSEY, REFUSED_READING) > MAX_COLOUR
+    assert math.dist(NEAR_JERSEY, RECOVERED_READING) <= MAX_COLOUR
+    assert math.dist(REFUSED_READING, RECOVERED_READING) <= MAX_COLOUR
+    # His track predicts him two more steps up (constant velocity over the two
+    # frames since he was last matched); the new track, seen once, is predicted
+    # in place. So the new track is the cheaper pair by a whole gate.
+    his_cost = 2 * step / HEIGHT
+    new_cost = 0.0
+    assert new_cost < his_cost <= 2 * GATE
+
+    detections = rising + [refused, back]
+    return stage.track(detections, times(needed + 2)), rising, back
+
+
+def test_a_track_opened_on_a_refused_reading_does_not_win_the_player_back(
+    stage: PlayerTracker,
+) -> None:
+    result, rising, back = _refused_take_off(stage)
+    assert len(result.tracks) == 1
+    his = result.track(1)
+    assert markers(his) == [d.court_position for d in rising] + [back.court_position]
+    assert [o.frame_index for o in his.observations] == [d.frame_index for d in rising] + [
+        back.frame_index
+    ]
+
+
+def test_the_track_opened_on_a_refused_reading_is_left_with_that_reading_alone(
+    stage: PlayerTracker,
+) -> None:
+    result, _, _ = _refused_take_off(stage)
+    assert result.discarded_tracks == 1
+    assert result.discarded_observations == 1
+    assert result.colour_refusals == 1
+
+
+@pytest.mark.parametrize(
+    "offset, colour",
+    ((1.6, NEAR_JERSEY), (0.5, FAR_JERSEY)),
+    ids=("out-of-motion-reach", "refused-on-colour"),
+)
+def test_a_tentative_track_takes_a_detection_no_confirmed_track_can_legally_reach(
+    stage: PlayerTracker, offset: float, colour: Sequence[float]
+) -> None:
+    # A is confirmed and still. A newcomer B appears at frame 3, opening a
+    # tentative track. In frame 4 A is not detected, so A is free to take
+    # anything, but B's box is out of A's reach or refused on A's colour; the
+    # tentative track takes it, and B confirms at frame 5 as track 2.
+    unit = GATE * HEIGHT
+    a, b = Point(x=1.0, y=1.0), Point(x=8.0, y=8.0)
+    a_frames, b_frames = (0, 1, 2, 3, 5), (3, 4, 5)
+    detections = [seen(f, 500.0, 400.0, marker=a) for f in a_frames] + [
+        seen(f, 500.0 + offset * unit, 400.0, marker=b, colour=colour) for f in b_frames
+    ]
+    result = stage.track(detections, times(6))
+    assert [track.track_id for track in result.tracks] == [1, 2]
+    assert [o.frame_index for o in result.track(1).observations] == list(a_frames)
+    assert set(markers(result.track(1))) == {a}
+    assert [o.frame_index for o in result.track(2).observations] == list(b_frames)
+    assert set(markers(result.track(2))) == {b}
+    assert result.discarded_tracks == 0
+
+
+def _starving_geometry(before: int) -> tuple[list[Seen], tuple[Point, ...], int]:
+    """``test_a_track_is_not_starved...``'s geometry, after ``before`` still frames.
+
+    A could take D1 (0.7 gates from its spot) or D2 (0.8); B reaches only D1
+    (0.9), D2 being 2.4 gates away. Greedy takes A-D1 and starves B. Returns the
+    detections, the markers ``(a, b, d1, d2)`` and the frame count.
+    """
+    unit = GATE * HEIGHT
+    a0, b0, d1, d2 = (Point(x=float(n), y=0.0) for n in range(4))
+    detections = [
+        detection
+        for f in range(before)
+        for detection in (
+            seen(f, 500.0, 400.0, marker=a0),
+            seen(f, 500.0 + 1.6 * unit, 400.0, marker=b0),
+        )
+    ] + [
+        seen(before, 500.0 + 0.7 * unit, 400.0, marker=d1),
+        seen(before, 500.0 - 0.8 * unit, 400.0, marker=d2),
+    ]
+    return detections, (a0, b0, d1, d2), before + 1
+
+
+def test_confirmed_tracks_are_still_assigned_among_themselves_optimally(
+    stage: PlayerTracker,
+) -> None:
+    # Both tracks are confirmed by the time the choice comes.
+    needed = SETTINGS[CONFIG_KEY_MIN_CONFIRM]
+    detections, (a0, b0, d1, d2), frames = _starving_geometry(needed)
+    result = stage.track(detections, times(frames))
+    assert {tuple(markers(track)) for track in result.tracks} == {
+        (a0,) * needed + (d2,),
+        (b0,) * needed + (d1,),
+    }
+
+
+def test_tentative_tracks_are_still_assigned_among_themselves_optimally() -> None:
+    # Both tracks are one detection old when the choice comes, and two make a
+    # track, so the choice itself confirms them.
+    stage = make(**{CONFIG_KEY_MIN_CONFIRM: 2})
+    detections, (a0, b0, d1, d2), frames = _starving_geometry(1)
+    result = stage.track(detections, times(frames))
+    assert {tuple(markers(track)) for track in result.tracks} == {(a0, d2), (b0, d1)}
+    assert result.discarded_tracks == 0
+
+
+def test_tracks_confirming_in_the_same_frame_take_ids_in_the_order_they_were_opened(
+    stage: PlayerTracker,
+) -> None:
+    # Three players opened in frame 0, listed out of left-to-right order, all
+    # confirm in the same frame. Ids follow the order they were opened in, which
+    # is the order their detections were given.
+    needed = SETTINGS[CONFIG_KEY_MIN_CONFIRM]
+    spots = (900.0, 300.0, 600.0)
+    labels = tuple(Point(x=float(k), y=5.0) for k in range(len(spots)))
+    detections = [
+        seen(f, cx, 400.0, marker=label)
+        for f in range(needed)
+        for cx, label in zip(spots, labels)
+    ]
+    result = stage.track(detections, times(needed))
+    assert [track.track_id for track in result.tracks] == [1, 2, 3]
+    assert [markers(result.track(k + 1))[0] for k in range(len(spots))] == list(labels)
+
+
+def test_a_tentative_track_confirming_beside_a_confirmed_one_takes_the_next_id(
+    stage: PlayerTracker,
+) -> None:
+    # One player is confirmed and holds id 1 while two newcomers, opened
+    # together later, confirm together: they take 2 and 3 in the order they
+    # were opened, and the confirmed track keeps 1.
+    needed = SETTINGS[CONFIG_KEY_MIN_CONFIRM]
+    first = Point(x=0.0, y=0.0)
+    later = (Point(x=7.0, y=0.0), Point(x=3.0, y=0.0))
+    frames = needed + 2
+    detections = [seen(f, 100.0, 400.0, marker=first) for f in range(frames)] + [
+        seen(f, cx, 400.0, marker=label)
+        for f in range(2, frames)
+        for cx, label in zip((900.0, 500.0), later)
+    ]
+    result = stage.track(detections, times(frames))
+    assert [track.track_id for track in result.tracks] == [1, 2, 3]
+    assert set(markers(result.track(1))) == {first}
+    assert set(markers(result.track(2))) == {later[0]}
+    assert set(markers(result.track(3))) == {later[1]}
+
+
 # --- Continuations extend a track; they never start one ----------------------
 #
 # A continuation is FR-2's box cut off by an occluding edge. It reaches the stage
