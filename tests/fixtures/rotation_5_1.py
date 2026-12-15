@@ -41,7 +41,7 @@ LINEUP_TRACK_IDS = (1,2,3,4,5,6)
 SETTER_LINEUP_INDEX = 0
 
 #clip metadata follows the reference clip
-#data/clips/Volleyball USA - Brazil Amazing FULL Match 2026_720p_rally_0001.mp4 (1280x720, 30fps)
+#data/matches/usa-bra-vnl2026/clips/rally_0001.mp4 (1280x720, 30fps)
 #the source file is deliberately not that clip: these positions are nominal rather than measured from footage, and six rotational states cannot all describe one rally
 
 SOURCE_FILE = "synthetic:5-1-rotation-fixture"

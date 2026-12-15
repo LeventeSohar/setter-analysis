@@ -15,7 +15,7 @@ adapter below is the part that will move there.
 
 Usage::
 
-    python -m tools.overlay_court data/frames/*.png --output overlay.png
+    python -m tools.overlay_court data/derived/<match>/rally_<NNNN>/stills/*.png --output overlay.png
 """
 
 from __future__ import annotations

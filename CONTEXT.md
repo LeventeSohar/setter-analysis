@@ -110,28 +110,38 @@ and analysing a set direction, and only the first is the stage chain:
 
 ### Reference footage
 
-**Six clips, one per rotation, renamed by the developer on 2026-12-14** to
-`data/clips/rotation_<n>.mp4`, n the rotation. All are the same USA - Brazil
-VNL 2026 match, same camera, Brazil serving from the far side. Ground truth from
-the developer: **the setter is #11 in every clip**, and the rotation is the
-number in the filename. The extracted frames moved with them, to
-`data/frames/rotation_<n>_all/` and stills `rotation_<n>_f<frame>.png`. The
-mapping was recovered from file sizes, unchanged by the rename:
+**The clip corpus, `corpus/`, created 2026-12-14** (layout and columns in
+`corpus/README.md`). Footage at `data/matches/<match>/clips/rally_<NNNN>.mp4`,
+derived files at `data/derived/<match>/rally_<NNNN>/` (frames, stills), both
+gitignored; `corpus/matches.csv` and `corpus/clips.csv`, committed, hold each
+clip's checksum and labels. A clip's identity is match and rally number; the
+rotation is a label. **295 clips imported 2026-12-15** by `tools/import_clips.py`:
+135 USA - Brazil (VNL 2026) and 160 Japan - Oman (Asia 2026), both the same
+end-camera kind of view, teams swapping ends between sets (`near_team` per
+clip), labels empty except the first six. 14 clips are flagged `CHECK:` for
+unusual cuts. Team colours need
+different hues (lightness is ignored) and a third hue for the libero.
 
-| File | Was | Rally frames (after cuts) | Status |
-|---|---|---|---|
-| `rotation_1.mp4` | rally_0003 | 15-404 | FR-29 contact 127; FR-10 names #11 |
-| `rotation_2.mp4` | rally_0001 | 0-420 | the original reference clip; FR-10 names #11 |
-| `rotation_3.mp4` | rally_0020 | 15-464 | FR-29 does not see the serve as a jump; FR-10 names #11 with contact set by eye |
-| `rotation_4.mp4` | rally_0022 | 15-344 | FR-29 contact 166; FR-10 names #11 |
-| `rotation_5.mp4` | rally_0031 | 15-434 | FR-29 contact 125; FR-10 names #11 |
-| `rotation_6.mp4` | rally_0011 | 16-974 | FR-10 names #11 |
+The six clips so far, one per rotation, all USA - Brazil VNL 2026, Brazil
+serving. The developer named them `rotation_<n>.mp4` on 2026-12-14 and they
+were moved back under their rally numbers the same day, by the developer's
+decision; the checksums were verified before and after. Ground truth from the
+developer: **the setter is #11 in every clip**.
 
-The rest of this file says rally_0001 and rally_0011 where it recorded work done
-on them under those names; they are rotation_2 and rotation_6.
+| Clip | Rotation | Set (developer) | Rally frames | Status |
+|---|---|---|---|---|
+| `rally_0003` | 1 | none | 15-404 | FR-29 contact 127; FR-10 names #11; FR-30 no setter contact |
+| `rally_0001` | 2 | 6 s | 0-420 | the original reference clip; FR-30 frame 194 |
+| `rally_0020` | 3 | 7 s | 15-464 | FR-29 misses this serve; with contact by eye FR-30 frame 232 |
+| `rally_0022` | 4 | none | 15-344 | FR-29 contact 166; FR-30 no setter contact |
+| `rally_0031` | 5 | 6 s | 15-434 | FR-29 contact 125; FR-30 frame 194 |
+| `rally_0011` | 6 | 7 s | 16-974 | FR-30 unresolved (setter track ends before the set) |
 
-The original reference clip, rally_0001 (now `rotation_2.mp4`): Men's VNL
-broadcast, cut to a single rally. Present in the working copy, gitignored.
+Entries elsewhere in this file written between the rename and the move say
+rotation_<n>; they are the rallies above.
+
+The original reference clip, rally_0001: Men's VNL broadcast, cut to a single
+rally. Present in the working copy, gitignored.
 
 Measured by `python -m src.clip --count-frames` on 2026-11-25: **1280x720,
 30 fps, 15.067 s, 452 frames in the header and 452 decoded.**
@@ -316,10 +326,18 @@ src/
 config/
   default.yaml       61 tunable values, 4 of them null
 data/                gitignored (`/data/`); footage referenced by path, never
-  clips/             hardcoded — clip paths come from CLI or config
-  frames/            20 extracted stills, every 22 frames
+                     hardcoded — clip paths come from CLI or config
+  matches/<match>/clips/rally_<NNNN>.mp4     the footage, cut by the developer
+  derived/<match>/rally_<NNNN>/frames, stills  extracted frames; deletable
+corpus/
+  README.md          layout, columns, eligibility (colour rules), adding a clip
+  matches.csv        one row per match
+  clips.csv          one row per clip: checksum, rally frames, labels
 tools/
   overlay_court.py   draws the calibrated court back onto a frame
+  import_clips.py    moves cut clips from data/inbox/<folder> into the corpus:
+                     checksum, rally frames from the cuts, a clips.csv row
+                     with the labels empty                                   137
   track_players.py   FR-4 -> FR-6/7 -> FR-2 on consecutive frames, measures
                      torso colour, writes a detections file for FR-5;
                      --tracks writes FR-5's tracks for FR-8;
@@ -1005,6 +1023,9 @@ which describe the retired libero-and-slots method and are kept as history.
 | Anyone behind the far baseline gets the far half's colour in FR-5 | FR-5 | a retriever or official standing there too, since nothing before FR-8 knows who serves |
 | **FR-30 is unresolved on rotation_6** | the set contact there | #11's track ends at frame 205 and the set's reversal is at 213, so his touch cannot be ruled out. Needs FR-5 to keep the setter at the net, or a re-identification across the break |
 | `setContact` and `serveContact` are read with `int()` | the reader | so "5", 5.7 and true read as 5, 5 and 1; only `setterTouched` is type-checked. Found by the test-author, not acted on |
+| **Japan's libero cannot be told from Japan's jersey** | FR-8, FR-10 on Japan - Oman clips with Japan near | Japan plays in white with a black libero, both neutral in (a*, b*) since lightness is ignored; FR-8 gives the libero Japan's team and FR-10 counts him as a setter candidate. Clips kept and noted |
+| **The import's cut detector reads LED board changes as cuts** | `tools/import_clips.py`, the corpus's rally frames | rally_0050 has three false cuts from the board and its rally range came out 199-344 instead of about 15-344; 14 clips with other than two cuts are flagged `CHECK:` in `clips.csv` |
+| **The camera can move mid-rally** | FR-4 (one calibration per clip) on such clips | USA - Brazil rally_0070 pans and zooms at frames 110-130; section 1's static-camera constraint does not hold there. Flagged |
 | A libero fragment FR-8 did not mark LIBERO still vetoes | FR-10 | the skip goes by role. Asserted by a test, accepted by the developer 2026-12-14 |
 | **FR-10's "before" has no time limit** | FR-10 | it runs from the formation's first frame to contact, so a clip that opens on a walk-in puts the walk into the start median. Accepted by the developer 2026-12-12 until a second clip shows it |
 | **A jumpless serve is not handled** | FR-29, any clip with a standing float serve | reports unresolved by decision, accepted 2026-12-12 until a clip with one exists; FR-10 then falls back to the window from the formation's first frame. The hand's highest point while behind the baseline is the candidate method, unmeasured |
@@ -1019,7 +1040,7 @@ which describe the retired libero-and-slots method and are kept as history.
 | **The camera recovery is not in the repo** | anything that needs height | focal length, pose and camera height come out of the stored homography in about forty lines of pure Python, with two independent focal estimates agreeing to 2.5% as a self-check. It belongs in `src/calibration` as an extension of FR-6/7, or nowhere |
 | **FR-5 reports confidence but nothing acts on it** | FR-21 | exit code 0 means some track survived, not that the tracks are trustworthy: the stills run exits 0 at confidence 0.0. FR-6/7 has `calibration.min_confidence`; FR-5 has no equivalent. Better set once in the runner for every stage than copied into each |
 | **`requirements.txt` declares neither OpenCV nor ultralytics** | a fresh clone, the examiner | the file holds a partial pip freeze — `iniconfig`, `packaging`, `pluggy`, `Pygments`, `pytest` twice, `PyYAML`. A fresh clone can run the pure-Python tests and not FR-2 or FR-4. **Left as is by decision, 2026-12-10**; it stays open because the examiner will still hit it. The working set is in `.venv`: Python 3.12, torch 2.15.0, ultralytics 8.4.232, opencv-python 5.1.0, numpy 2.5.5, PyYAML, pytest |
-| **Commits `6e06ca5`, `cc032a2`, `42a7eab`, `1c3ae61` and `c3dd985` have no `Co-Authored-By` trailer** | the methodology chapter, the supervisors' agent condition | `tests/test_track.py` in the first and `tests/test_teams.py` in the second were written by the test-author agent (Claude Opus 5.5), which CLAUDE.md requires the commit to record. `42a7eab` likewise holds `tests/test_rotation.py`, `test_setter.py`, `test_serve.py` and additions to four more, all by the test-author. All three are pushed, so amending means rewriting `main`. `AGENTS.md`'s usage log names each commit and the agent, which preserves the evidence without a rewrite. `1c3ae61` holds `tests/test_court.py` and `tests/test_setter.py` changes by the test-author too. Four times now. **Decided 2026-12-14 by the developer: the trailer rule stays**; the log does not replace it |
+| **Commits `6e06ca5`, `cc032a2`, `42a7eab`, `1c3ae61`, `c3dd985` and `a84c591` have no `Co-Authored-By` trailer** | the methodology chapter, the supervisors' agent condition | `tests/test_track.py` in the first and `tests/test_teams.py` in the second were written by the test-author agent (Claude Opus 5.5), which CLAUDE.md requires the commit to record. `42a7eab` likewise holds `tests/test_rotation.py`, `test_setter.py`, `test_serve.py` and additions to four more, all by the test-author. All three are pushed, so amending means rewriting `main`. `AGENTS.md`'s usage log names each commit and the agent, which preserves the evidence without a rewrite. `1c3ae61` holds `tests/test_court.py` and `tests/test_setter.py` changes by the test-author too. Four times now. **Decided 2026-12-14 by the developer: the trailer rule stays**; the log does not replace it |
 | **Model weights are not versioned** | reproducibility, the examiner | `yolov8m.pt` is 52 MB fetched from GitHub at first use, not in git and not pinned. `YoloDetector.describe()` reports the resolved path and size; pinning the ultralytics version in `requirements.txt` and recording a checksum is the rest |
 | **A detected line's extent can run past the corner it defines** | FR-6/7, FR-4 | on rally_0001 the right sideline spans `(1258,702)` to `(1090,244)`, 93 px beyond the far corner at `(1124,337)`. Harmless because corners come from infinite-line intersections and the extension is nearly collinear; a non-collinear one would rotate the sideline and move both corners with nothing reporting it |
 | **Frame decoding is duplicated per component** | nothing yet | `src/court/images.py` and `src/detect/images.py` are near-identical. Decoding knows nothing about courts or players; it is infrastructure, and it belongs in a shared component rather than copied into every stage that needs frames |
@@ -1214,6 +1235,9 @@ being asked.
 | 2026-12-11 | **FR-9 serve-receive extension (section 13 stages C and D).** Earliest window of six still analysed tracks; 720 assignments scored against the overlap rule; runner-up reported. Main moved to `src/rotation/cli.py` with 0/1/2 exit codes; README written; two allow-list entries cleared. Config validation fixed after the test-author showed a NaN margin returned wrong slots as resolved. `tools/track_players.py --dataset` writes the **first real dataset file**, and `python -m src.rotation` resolves rally_0001 at confidence 0.40. `tests/test_rotation.py` rewritten by the test-author agent, 178 tests; 39 mutations all killed after two survivors were closed. 1 config key. **1449 tests passing** (1410 + 39 skipped without OpenCV), 37 config keys with 5 unset. Not committed. Section 2 had no `src/rotation` entry; added. |
 | 2026-12-11 | **Committed and pushed as `cc032a2`** by the developer: FR-8, the libero and floor-wiper decisions, and this file. Without the `Co-Authored-By` trailer; see section 7. Suite rerun on the commit: 1325 passed. |
 | 2026-12-14 | **Committed and pushed as `42a7eab`** by the developer: FR-9's serve-receive extension, FR-10 with the runner veto, FR-29, schema 0.3.0, FR-2's far margin. Without the `Co-Authored-By` trailer; see section 7. |
+| 2026-12-14 | **Committed as `a84c591`** by the developer: FR-5's far colour and confirmed-only continuations, FR-8's past-a-team colour, FR-10 rebuilt on movement, FR-4's median-fitted lines, FR-29's choice among jumps, FR-3, FR-30 and schema 0.4.0. Without the `Co-Authored-By` trailer, the sixth such commit. |
+| 2026-12-15 | **295 clips imported** into the corpus by a new tool, `tools/import_clips.py`: the rest of USA - Brazil (129 new; the 6 already in the corpus matched byte for byte and were skipped) and Japan - Oman (160), the developer's cuts. `clips.csv` gains `near_team` (teams swap ends); `matches.csv` lists both teams' jerseys and liberos. Found: Japan's white jersey and black libero look alike to the colour measure; LED board changes read as cuts (rally_0050); the camera moves mid-rally on rally_0070. 14 clips flagged for review. No stage changed. |
+| 2026-12-14 | **Clip corpus created**, by the developer's go-ahead after a plan for 100 clips (400 would need frames read from the `.mp4` instead of 0.5-1 GB of PNGs per clip, one YOLO pass for people and ball, a cached, resumable runner). `corpus/` holds `matches.csv`, `clips.csv` and a README with the eligibility rules, including colour: different hues, since lightness is ignored, and a third hue for the libero. The six clips moved from `rotation_<n>` back to their rally numbers under `data/matches/usa-bra-vnl2026/clips/`, checksums verified, frames to `data/derived/`; the developer's labels are in `clips.csv`. Usage examples in four files updated to the new paths. No code changed; 2663 tests passing. Not committed. |
 | 2026-12-14 | **FR-30, set contact, built** (`src/setcontact/`), with **schema 0.4.0** (`setContact`, `setterTouched`), by the developer's approval. A reversal of FR-3's ball path is the set when the ball is at the setter's hands. On the six rotation clips it matches the developer's ground truth on five (contacts at 194, 232 and 194 against 6, 7 and 6 s; no setter contact on rotation_1 and 4) and is unresolved on rotation_6, whose setter track ends before the set. 6 `set.*` keys; 12 fixture files regenerated for the version. `tests/test_setcontact.py` (178) and 0.4.0 tests in `test_dataset.py` by the test-author agent; it found the equal-rows tie going to the later frame (fixed). 14 mutations all killed. **2663 tests passing** (2579 + 84 skipped without OpenCV), 61 config keys with 4 unset. Not committed. |
 | 2026-12-14 | **FR-3, the ball's path, built** (`src/detect/ball.py`, the seam's `balls()`, `python -m src.detect --ball`), by the developer's choice of ball over pose for the set contact. 5 `ball.*` keys; `frames[].ballPosition` documented as image pixels in 0.3.0. On the six clips, contact to 4 s after: coverage 24-79%, and the path's lowest point is the set on rotation_2 (194), 5 (198) and 6 (213), against the developer's 6, 6 and 7 s. Ground truth from the developer: no setter contact on rotation_1 and 4; set at 7 s on rotation_3. Corrected: rally_0001's set is about 194, not 166-178 (the pass's flight). Also accepted: rotation_3's serve as a known FR-29 failure. `tests/test_ball.py` (129) by the test-author agent; it found the candidate count including ignored boxes (fixed). 15 mutations all killed. **2448 tests passing** (2364 + 84 skipped without OpenCV), 55 config keys with 4 unset. Not committed. |
 | 2026-12-14 | **FR-29 chooses the serve among several jumps**, by the developer's go-ahead: a candidate takes off within `serve.max_take_off_metres` (2.0) of the baseline, and the serve is the last jump of the first group no more than `serve.max_jump_gap_seconds` (1.0) apart. `CourtModel.distance_behind_baseline` added. Five of six clips resolve within 1-2 frames of contact by eye; rotation_3's real serve is not seen as a jump. FR-29 then FR-10 run unaided on rotation_1, 2, 4, 5 and 6 and name #11 each time, checked by eye (rotation_4 for the first time). `tests/test_serve.py` to 107 and `tests/test_courtmodel.py` to 262 tests by the test-author agent. 9 mutations all killed. **2314 tests passing** (2230 + 84 skipped without OpenCV), 50 config keys with 4 unset. Not committed. |

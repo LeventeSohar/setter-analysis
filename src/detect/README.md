@@ -81,7 +81,7 @@ The court position is the box's bottom-centre projected onto the floor plane, an
 This is a floor homography, so there is no way to recover the take-off point from one box: height above the floor and distance along it are the same direction in the image. It matters for a spiker and a jump-setter, and it does not matter for the two windows section 13 depends on — serve receive, where everyone is standing, and the setter's approach, which is run not jumped. FR-5 should treat a sudden jump in court position as a jump in the air rather than movement.
 
 CLI
-python -m src.detect data/frames/*.png --dataset clip.json
+python -m src.detect data/derived/<match>/rally_<NNNN>/stills/*.png --dataset clip.json
 
 The transform comes from a dataset file rather than from FR-6/7 directly, because no CLI may import another stage — and because the dataset file is how stages are meant to communicate. Exit 0 when people were found on the court, 2 when the frames were read and nobody was, 1 when a file or the config would not load.
 

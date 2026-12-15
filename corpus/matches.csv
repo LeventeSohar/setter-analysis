@@ -1,0 +1,3 @@
+match_id,competition,team_a,team_b,jersey_a,jersey_b,libero_a,libero_b,camera,fps,resolution,source,notes
+usa-bra-vnl2026,VNL 2026,USA,Brazil,red,yellow,blue,,end camera behind one baseline,30,1280x720,Volleyball USA - Brazil Amazing FULL Match 2026 (720p broadcast),"team colours measured (36-39, 11-14) USA and (-5, 27-37) Brazil in CIELAB (a*, b*)"
+jpn-oma-asia2026,Asia 2026,Japan,Oman,white,red,black,green,end camera behind one baseline; another venue and boards,30,1280x720,Volleyball Japan - Oman Amazing FULL Match Asia 2026 (720p broadcast),"Japan's libero (black) and jersey (white) are both neutral in (a*, b*), so FR-8 cannot tell them apart when Japan is near"

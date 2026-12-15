@@ -2,7 +2,7 @@
 
 Takes still frames, not a clip. Composing ``RallyClip`` with ``CourtDetector``
 is the runner's job (FR-21); doing it here would be an import between stages,
-which NFR-R6 forbids. Extract frames into ``data/frames/`` first.
+which NFR-R6 forbids. Extract stills into ``data/derived/<match>/rally_<NNNN>/stills/`` first.
 
 ``main`` lives here rather than in ``__main__.py`` so the tests can call it
 with an argv list, and rather than in ``detector.py`` because this is the

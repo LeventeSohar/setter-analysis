@@ -21,8 +21,8 @@ stages at once, standing in for the runner (FR-21).
 
 Usage::
 
-    python -m tools.track_players data/frames/rally_0001_all/f00*.png \\
-        --calibration-frames data/frames/rally_0001_f*.png \\
+    python -m tools.track_players data/derived/usa-bra-vnl2026/rally_0001/frames/f0*.png \\
+        --calibration-frames data/derived/usa-bra-vnl2026/rally_0001/stills/f*.png \\
         --output detections.json --tracks tracks.json --dataset dataset.json \\
         --overlay tracks.png
 """
