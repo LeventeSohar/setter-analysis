@@ -28,12 +28,16 @@ What it reports
 ---------------
 - The first reversal at the setter's hands: resolved, ``set_contact`` that
   frame, ``setter_touched`` True.
-- No reversal at his hands, and the setter seen at every reversal: resolved,
+- No reversal at his hands, none at another player's near the net
+  (below), and the setter seen at every reversal: resolved,
   ``setter_touched`` False. The developer's ground truth has two such clips
   (rotation_1 and rotation_4).
-- Unresolved, saying why: no serve contact, no setter, no ball path, or a
-  reversal where the setter was not seen and none at his hands, so his touch
-  cannot be ruled out (rotation_6, where his track ends at frame 205 and the
+- Unresolved, saying why: no serve contact, no setter, no ball path; a
+  reversal at another analysed player's hands, not the libero's, no more than
+  ``set.max_short_of_net_metres`` short of the net, with none at the setter's
+  (``other_frame`` and ``other_track`` name the first); or a reversal where
+  the setter was not seen and none at his hands, so his touch cannot be ruled
+  out (rotation_6, where his track ends at frame 205 and the
   set is at 213).
 
 Confidence is not computed: the decision is a containment, and the margins are
@@ -43,7 +47,25 @@ analysed team raises ``SetContactError``.
 What it deliberately does not do
 --------------------------------
 It does not find the ball (FR-3) or the setter (FR-10), and does not say where
-the set goes. A set taken by another player is not a setter contact.
+the set goes. A set taken by another player is not a setter contact; near
+the net it makes the result unresolved (below), further back it is "no setter
+contact".
+
+Another player at the ball is a doubt, not an answer
+----------------------------------------------------
+Added 2026-12-16, by the developer's choice. On USA - Bulgaria a set at another
+player's hands meant one of three things: FR-10 named the wrong player
+(rally_0124, 0116 and 0136, where #17 or #1 was named and #11 set), FR-5 gave
+the setter's track to a teammate before the set (0041, 0020, 0085), or another
+player set, a rally the developer discards (0184, where that player stood
+7.2 m short of the net, so the check below does not see it). From the ball alone
+these cannot be told apart, and "no setter contact" would hand the clip on as
+an answer, so the stage reports unresolved and names the frame and player for
+review. Measured on the USA clips: every set FR-30 found was taken 4.13 m or
+less short of the net (0065), the setter's feet past it when he jumps; passes
+and digs on the clips checked as no setter contact lie 3.44 m (0164) to 7.5 m
+short. No distance separates them all, and the stage does not try to name the
+set from this; it only refuses to say "no setter contact".
 """
 
 from __future__ import annotations
@@ -53,7 +75,8 @@ import math
 from dataclasses import dataclass
 from typing import Any, Optional, Protocol, Sequence
 
-from src.dataset.schema import Dataset, PlayerRole, Point
+from src.courtmodel.model import CourtModel
+from src.dataset.schema import CourtSide, Dataset, PlayerRole, Point
 
 CONFIG_KEY_MIN_REVERSAL = "set.min_reversal_pixels"
 CONFIG_KEY_REVERSAL_WINDOW = "set.reversal_window_seconds"
@@ -61,6 +84,7 @@ CONFIG_KEY_MAX_REACH = "set.max_reach_box_widths"
 CONFIG_KEY_MAX_ABOVE = "set.max_above_box_top"
 CONFIG_KEY_MAX_BELOW = "set.max_below_box_top"
 CONFIG_KEY_MAX_OFFSET = "set.max_frame_offset_seconds"
+CONFIG_KEY_MAX_SHORT_OF_NET = "set.max_short_of_net_metres"
 
 
 class SetContactError(Exception):
@@ -107,19 +131,23 @@ class SetContactResult:
     setter_touched: Optional[bool] = None
     setter_track: Optional[int] = None
     reversals: tuple[Reversal, ...] = ()
+    other_frame: Optional[int] = None
+    other_track: Optional[int] = None
 
 
 class SetContactDetector:
     """Finds the setter's contact on the ball's path (FR-30)."""
 
-    def __init__(self, config: ConfigLike) -> None:
+    def __init__(self, config: ConfigLike, court: Optional[CourtModel] = None) -> None:
         """Read every threshold up front so an unset key fails here, not mid-clip."""
+        self._court = CourtModel() if court is None else court
         self._min_reversal = _read_number(config, CONFIG_KEY_MIN_REVERSAL)
         self._window = _read_number(config, CONFIG_KEY_REVERSAL_WINDOW)
         self._max_reach = _read_number(config, CONFIG_KEY_MAX_REACH)
         self._max_above = _read_number(config, CONFIG_KEY_MAX_ABOVE)
         self._max_below = _read_number(config, CONFIG_KEY_MAX_BELOW)
         self._max_offset = _read_number(config, CONFIG_KEY_MAX_OFFSET)
+        self._max_short = _read_number(config, CONFIG_KEY_MAX_SHORT_OF_NET)
 
     def detect(self, dataset: Dataset) -> SetContactResult:
         """Find the setter's contact in one clip."""
@@ -175,6 +203,22 @@ class SetContactDetector:
                     setter_track=setter,
                     reversals=tuple(reversals),
                 )
+        other = self._other_at_hands(dataset, team.side, reversals, times)
+        if other is not None:
+            frame, track, short = other
+            return SetContactResult(
+                is_resolved=False,
+                notes=(
+                    f"the ball turns at frame {frame} at the hands of track {track}, "
+                    f"{short:.2f} m short of the net, and never at the setter's "
+                    f"(track {setter}): another player set, or the setter is "
+                    f"misnamed; reversals {listed}",
+                ),
+                setter_track=setter,
+                reversals=tuple(reversals),
+                other_frame=frame,
+                other_track=track,
+            )
         unseen = [reversal.frame_index for reversal in reversals if not reversal.setter_seen]
         if unseen:
             return _unresolved(
@@ -242,6 +286,60 @@ class SetContactDetector:
         across = (reversal.position.x - (box.x + box.width / 2.0)) / box.width
         below_top = (reversal.position.y - box.y) / box.height
         return dataclasses.replace(reversal, across=across, below_top=below_top)
+
+    def _other_at_hands(
+        self,
+        dataset: Dataset,
+        side: CourtSide,
+        reversals: Sequence[Reversal],
+        times: dict[int, float],
+    ) -> Optional[tuple[int, int, float]]:
+        """Return the first reversal at another analysed player's hands near the net.
+
+        Another player is any analysed-side track but the libero's (the
+        setter's cannot reach here); near the net is no more than
+        ``set.max_short_of_net_metres`` short of it, from his court position nearest the reversal. Any
+        position past the net counts, however deep: an airborne player's feet
+        project past it, and the stage does not bound how far. Several at
+        one reversal: the nearest the box's centre line, then the lower track
+        id. Returns the frame, the track and metres short of the net.
+        """
+        others = sorted(
+            player.track_id
+            for player in dataset.players
+            if player.team is side
+            and player.role is not PlayerRole.LIBERO
+            # The setter needs no exclusion: a reversal at his hands has
+            # already returned the set before this runs.
+        )
+        tracks = {track: dataset.observations_for_track(track) for track in others}
+        for reversal in reversals:
+            found = []
+            for track in others:
+                observations = {o.frame_index: o for o in tracks[track]}
+                placed = self._place(
+                    dataclasses.replace(reversal, across=None, below_top=None),
+                    {frame: o.bounding_box for frame, o in observations.items()},
+                    times,
+                )
+                if not self._at_hands(placed):
+                    continue
+                nearest = min(
+                    (frame for frame in observations if frame in times),
+                    key=lambda f: (abs(times[f] - times[reversal.frame_index]), f),
+                )
+                short = self._short_of_net(observations[nearest].court_position, side)
+                if short <= self._max_short:
+                    found.append((abs(placed.across), track, short))
+            if found:
+                _, track, short = min(found)
+                return reversal.frame_index, track, short
+        return None
+
+    def _short_of_net(self, position: Point, side: CourtSide) -> float:
+        """Return metres short of the net on the side's own half; negative past it."""
+        distance = self._court.distance_to_net(position)
+        return distance if self._court.side_of(position) is side else -distance
 
     def _at_hands(self, reversal: Reversal) -> bool:
         """Return whether a reversal's ball is at the setter's hands."""

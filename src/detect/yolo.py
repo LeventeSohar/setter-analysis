@@ -1,7 +1,8 @@
 """
 The YOLO seam: the only module in ``src/detect`` that imports ultralytics.
 
-Everything the model offers beyond "people in this image" stops here. The stage
+Everything the model offers beyond "people in this image" stops here, and so
+does FR-32's pose model (``YoloPose``). The stage
 sees a ``Detector`` Protocol with one method, so its tests inject a stub and need
 no library, no weights and no network (NFR-R2, NFR-R8). Callers import this
 module lazily, as `RallyClip.source` does for OpenCV.
@@ -30,6 +31,13 @@ DEFAULT_WEIGHTS = "yolov8m.pt"
 court, so the larger models buy nothing here, and m is the point where the
 count stops improving. The difference between them is how much of the crowd
 they find, which this stage discards anyway."""
+
+DEFAULT_POSE_WEIGHTS = "yolov8m-pose.pt"
+"""FR-32's pose model, the same size as ``DEFAULT_WEIGHTS``. Measured
+2026-12-16 on the 18 USA - Brazil sets: over the second before each, every one
+of 499 frames with a setter box has a pose overlapping it 0.64 or more, and the
+weakest of his shoulder, elbow and wrist points scores 0.54 or more in 95% of
+them. Fetched from GitHub on first use, like ``DEFAULT_WEIGHTS``."""
 
 PERSON_CLASS = "person"
 BALL_CLASS = "sports ball"
@@ -165,3 +173,49 @@ class YoloDetector:
             "confidence": self._confidence,
             "imageSize": self._image_size,
         }
+
+
+class YoloPose:
+    """FR-32's pose finder, backed by an ultralytics YOLO pose model.
+
+    Loads the model on first use, as ``YoloDetector`` does. Each pose is a
+    person's box, its confidence and 17 keypoints in the order of the schema's
+    ``KEYPOINT_NAMES``, each ``(x, y, confidence)`` in image pixels.
+    """
+
+    def __init__(self, weights: str = DEFAULT_POSE_WEIGHTS, confidence: float = 0.1) -> None:
+        """Record what to load. Nothing is loaded here."""
+        self._weights = weights
+        self._confidence = confidence
+        self._model: Any = None
+
+    @property
+    def model(self) -> Any:
+        """Return the loaded model, loading it on first use."""
+        if self._model is None:
+            from ultralytics import YOLO
+
+            self._model = YOLO(self._weights)
+        return self._model
+
+    def poses(
+        self, image: Any
+    ) -> list[tuple[Rect, float, list[tuple[float, float, float]]]]:
+        """Return every person's pose found in one image."""
+        result = self.model(image, verbose=False, conf=self._confidence)[0]
+        found = []
+        points = result.keypoints.xy.tolist()
+        scores = result.keypoints.conf.tolist()
+        for number, box in enumerate(result.boxes):
+            left, top, right, bottom = (float(v) for v in box.xyxy[0].tolist())
+            found.append(
+                (
+                    Rect(x=left, y=top, width=right - left, height=bottom - top),
+                    float(box.conf),
+                    [
+                        (float(x), float(y), float(score))
+                        for (x, y), score in zip(points[number], scores[number])
+                    ],
+                )
+            )
+        return found

@@ -41,6 +41,8 @@ set_direction       LEFT, MIDDLE or RIGHT from the attacking team's view: where 
 labelled_by         who gave the labels
 labelled_on         date
 notes               free text
+proposed            written by tools/run_corpus.py, never by hand: "no: <reason>" when a stage found the clip outside the fixed constraints (so far FR-29: the near team serves), empty otherwise; it follows the latest run. A proposal only: set usable to no to approve it, since the runner skips a clip on usable alone
+proposed_direction  written by tools/run_corpus.py, never by hand: FR-31's attack zone, LEFT, MIDDLE or RIGHT, where it found the attack after the set, empty otherwise; it follows the latest run. A proposal only: copy it into set_direction to approve it (decided 2026-12-15)
 
 Which clips are eligible
 

@@ -8,6 +8,32 @@ other, so this file is the entire contract between them.
 Naming: Python attributes are ``snake_case`` and JSON keys are ``camelCase``.
 The conversion happens in ``to_dict`` and ``from_dict`` and nowhere else.
 
+SCHEMA 0.6.0, bumped 2026-12-16
+-------------------------------
+One optional addition, FR-32's, the setter's body around the set, by the
+developer's go-ahead to build it without a further approval; 0.2.0-0.5.0 files
+read unchanged:
+
+- ``PlayerObservation.keypoints``: the player's body as 17 ``Keypoint``
+  records in image pixels, each with its own confidence, in the order of
+  ``KEYPOINT_NAMES`` (the COCO order pose models use). ``None`` when not
+  measured. Written only when present, unlike every other optional field: a
+  dataset holds thousands of observations and a null on each would swamp the
+  file. A list of any other length is malformed.
+
+SCHEMA 0.5.0, bumped 2026-12-15
+-------------------------------
+Three optional additions, approved by the developer, so 0.2.0, 0.3.0 and 0.4.0
+files read unchanged. All three are FR-31's, the attack after the set:
+
+- ``Dataset.attack_contact``: the frame index where the ball reaches the
+  attacker's hands. ``None`` when FR-31 has not run or found no attack.
+- ``Dataset.attack_track``: the attacker's track id, ``None`` likewise.
+- ``Dataset.attack_zone``: ``"LEFT"``, ``"MIDDLE"`` or ``"RIGHT"`` from the
+  attacking team's view, a plain string as a court line's label is: the
+  ``AttackZone`` enum lives in ``src.courtmodel``, which imports this module.
+  ``None`` likewise. A value that is not a string is malformed.
+
 SCHEMA 0.4.0, bumped 2026-12-14
 -------------------------------
 Two optional additions, approved by the developer, so 0.2.0 and 0.3.0 files
@@ -82,10 +108,10 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Optional
 
-SCHEMA_VERSION = "0.4.0"
+SCHEMA_VERSION = "0.6.0"
 """Version written into every dataset file produced by this code"""
 
-SUPPORTED_SCHEMA_VERSIONS = frozenset({"0.2.0", "0.3.0", "0.4.0"})
+SUPPORTED_SCHEMA_VERSIONS = frozenset({"0.2.0", "0.3.0", "0.4.0", "0.5.0", "0.6.0"})
 """Versions this reader can genuinely parse. Adding one is always deliberate."""
 
 
@@ -154,6 +180,34 @@ class Point:
     def from_dict(cls, data: dict[str, Any]) -> "Point":
         """Build a record from a plain dictionary."""
         return cls(x=float(data["x"]), y=float(data["y"]))
+
+
+KEYPOINT_NAMES = (
+    "nose", "left_eye", "right_eye", "left_ear", "right_ear",
+    "left_shoulder", "right_shoulder", "left_elbow", "right_elbow",
+    "left_wrist", "right_wrist", "left_hip", "right_hip",
+    "left_knee", "right_knee", "left_ankle", "right_ankle",
+)
+"""The body points of ``PlayerObservation.keypoints``, in order (COCO's).
+Left and right are the player's own, as the pose model reads them."""
+
+
+@dataclass(frozen=True)
+class Keypoint:
+    """One body point in image pixels, with the pose model's confidence in it."""
+
+    x: float
+    y: float
+    confidence: float
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return the record as a plain dictionary."""
+        return {"x": self.x, "y": self.y, "confidence": self.confidence}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "Keypoint":
+        """Build a record from a plain dictionary."""
+        return cls(x=float(data["x"]), y=float(data["y"]), confidence=float(data["confidence"]))
 
 
 @dataclass(frozen=True)
@@ -381,24 +435,46 @@ class PlayerObservation:
     track_id: Optional[int]
     bounding_box: Rect
     court_position: Point
+    keypoints: Optional[tuple[Keypoint, ...]] = None
 
     def to_dict(self) -> dict[str, Any]:
-        """Return the record as a plain dictionary."""
-        return {
+        """Return the record as a plain dictionary; ``keypoints`` only when set.
+
+        Raises ``ValueError`` on keypoints of any length but ``KEYPOINT_NAMES``'s,
+        which the reader would refuse: a file is never written that cannot be read.
+        """
+        record: dict[str, Any] = {
             "frameIndex": self.frame_index,
             "trackId": self.track_id,
             "boundingBox": self.bounding_box.to_dict(),
             "courtPosition": self.court_position.to_dict(),
         }
+        if self.keypoints is not None:
+            if len(self.keypoints) != len(KEYPOINT_NAMES):
+                raise ValueError(
+                    f"keypoints must be {len(KEYPOINT_NAMES)} points, got {len(self.keypoints)}; "
+                    f"the reader would refuse the file"
+                )
+            record["keypoints"] = [point.to_dict() for point in self.keypoints]
+        return record
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "PlayerObservation":
-        """Build a record from a plain dictionary."""
+        """Build a record from a plain dictionary; absent or null ``keypoints`` is None."""
+        raw_keypoints = data.get("keypoints")
+        keypoints = None
+        if raw_keypoints is not None:
+            if not isinstance(raw_keypoints, list) or len(raw_keypoints) != len(KEYPOINT_NAMES):
+                raise ValueError(
+                    f"keypoints must be a list of {len(KEYPOINT_NAMES)} points, got {raw_keypoints!r}"
+                )
+            keypoints = tuple(Keypoint.from_dict(point) for point in raw_keypoints)
         return cls(
             frame_index=int(data["frameIndex"]),
             track_id=None if data["trackId"] is None else int(data["trackId"]),
             bounding_box=Rect.from_dict(data["boundingBox"]),
             court_position=Point.from_dict(data["courtPosition"]),
+            keypoints=keypoints,
         )
 
 
@@ -476,6 +552,9 @@ class Dataset:
     serve_contact: Optional[int] = None
     set_contact: Optional[int] = None
     setter_touched: Optional[bool] = None
+    attack_contact: Optional[int] = None
+    attack_track: Optional[int] = None
+    attack_zone: Optional[str] = None
     schema_version: str = SCHEMA_VERSION
 
     def to_dict(self) -> dict[str, Any]:
@@ -495,6 +574,9 @@ class Dataset:
             "serveContact": self.serve_contact,
             "setContact": self.set_contact,
             "setterTouched": self.setter_touched,
+            "attackContact": self.attack_contact,
+            "attackTrack": self.attack_track,
+            "attackZone": self.attack_zone,
         }
 
     @classmethod
@@ -526,6 +608,13 @@ class Dataset:
                 None if data.get("setContact") is None else int(data["setContact"])
             ),
             setter_touched=_optional_bool(data.get("setterTouched"), "setterTouched"),
+            attack_contact=(
+                None if data.get("attackContact") is None else int(data["attackContact"])
+            ),
+            attack_track=(
+                None if data.get("attackTrack") is None else int(data["attackTrack"])
+            ),
+            attack_zone=_optional_str(data.get("attackZone"), "attackZone"),
         )
 
     def analysed_team(self) -> Optional[Team]:
@@ -579,3 +668,10 @@ def _optional_bool(value: Any, key: str) -> Optional[bool]:
     if value is None or isinstance(value, bool):
         return value
     raise ValueError(f"{key} must be true, false or null, got {value!r}")
+
+
+def _optional_str(value: Any, key: str) -> Optional[str]:
+    """Return a JSON string or null as a str or None; anything else is malformed."""
+    if value is None or isinstance(value, str):
+        return value
+    raise ValueError(f"{key} must be a string or null, got {value!r}")

@@ -9,6 +9,7 @@ from src.dataset.io import (
     write_dataset,
 )
 from src.dataset.schema import (
+    KEYPOINT_NAMES,
     SCHEMA_VERSION,
     SUPPORTED_SCHEMA_VERSIONS,
     Calibration,
@@ -16,6 +17,7 @@ from src.dataset.schema import (
     CourtSide,
     Dataset,
     Frame,
+    Keypoint,
     Player,
     PlayerObservation,
     PlayerRole,
@@ -26,6 +28,7 @@ from src.dataset.schema import (
 )
 
 __all__ = [
+    "KEYPOINT_NAMES",
     "SCHEMA_VERSION",
     "SUPPORTED_SCHEMA_VERSIONS",
     "Calibration",
@@ -34,6 +37,7 @@ __all__ = [
     "Dataset",
     "DatasetError",
     "Frame",
+    "Keypoint",
     "MalformedDatasetError",
     "Player",
     "PlayerObservation",

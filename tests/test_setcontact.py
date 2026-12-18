@@ -31,6 +31,7 @@ from typing import Iterable, Optional
 
 import pytest
 
+from src.courtmodel.model import CourtModel
 from src.dataset.io import read_dataset, write_dataset
 from src.dataset.schema import (
     SCHEMA_VERSION,
@@ -58,6 +59,7 @@ from src.setcontact.detector import (
     CONFIG_KEY_MAX_BELOW,
     CONFIG_KEY_MAX_OFFSET,
     CONFIG_KEY_MAX_REACH,
+    CONFIG_KEY_MAX_SHORT_OF_NET,
     CONFIG_KEY_MIN_REVERSAL,
     CONFIG_KEY_REVERSAL_WINDOW,
     Reversal,
@@ -84,6 +86,7 @@ MIN_REVERSAL = 32.0
 MAX_REACH = 0.5
 MAX_ABOVE = 0.25
 MAX_BELOW = 0.5
+MAX_SHORT = 2.0
 
 SETTINGS = {
     CONFIG_KEY_MIN_REVERSAL: MIN_REVERSAL,
@@ -92,6 +95,7 @@ SETTINGS = {
     CONFIG_KEY_MAX_ABOVE: MAX_ABOVE,
     CONFIG_KEY_MAX_BELOW: MAX_BELOW,
     CONFIG_KEY_MAX_OFFSET: MAX_OFFSET,
+    CONFIG_KEY_MAX_SHORT_OF_NET: MAX_SHORT,
 }
 KEYS = tuple(SETTINGS)
 
@@ -185,17 +189,34 @@ def paths(*parts: dict[int, Point]) -> dict[int, Point]:
     return joined
 
 
-def box_at(frame: int, track: int = SETTER, box: Rect = BOX) -> PlayerObservation:
+COURT = CourtModel()
+"""The court the stage builds by default; the net is at ``COURT.net_y``."""
+
+
+def short_of_net(metres: float, side: CourtSide = NEAR, court: CourtModel = COURT) -> Point:
+    """A court position ``metres`` short of the net on ``side``'s own half; negative is past it."""
+    y = court.net_y - metres if side is NEAR else court.net_y + metres
+    return Point(4.5, y)
+
+
+SETTER_POSITION = short_of_net(1.0)
+
+
+def box_at(
+    frame: int, track: int = SETTER, box: Rect = BOX, position: Point = SETTER_POSITION
+) -> PlayerObservation:
     return PlayerObservation(
         frame_index=frame,
         track_id=track,
         bounding_box=box,
-        court_position=Point(4.5, 8.0),
+        court_position=position,
     )
 
 
-def everywhere(track: int = SETTER, box: Rect = BOX) -> list[PlayerObservation]:
-    return [box_at(frame, track, box) for frame in range(FRAMES)]
+def everywhere(
+    track: int = SETTER, box: Rect = BOX, position: Point = SETTER_POSITION
+) -> list[PlayerObservation]:
+    return [box_at(frame, track, box, position) for frame in range(FRAMES)]
 
 
 def default_players() -> list[Player]:
@@ -759,9 +780,15 @@ def test_an_observation_beyond_the_maximum_offset_is_not_used(
 
 
 def test_another_player_s_box_at_the_ball_is_not_the_setter(stage: SetContactDetector) -> None:
-    """A set taken by another player is not a setter contact."""
+    """A set taken by another player is not a setter contact.
+
+    The other player stands further from the net than ``set.max_short_of_net_metres``,
+    so the doubt rule (section 7 below) does not apply and the answer stands.
+    """
     far_box = Rect(x=BOX_LEFT + 10 * BOX_WIDTH, y=BOX_TOP, width=BOX_WIDTH, height=BOX_HEIGHT)
-    observations = everywhere(box=far_box) + everywhere(track=TEAMMATE, box=BOX)
+    observations = everywhere(box=far_box) + everywhere(
+        track=TEAMMATE, box=BOX, position=short_of_net(2 * MAX_SHORT)
+    )
     result = stage.detect(clip(dip(SET, HANDS), observations=observations))
     assert result.is_resolved is True
     assert result.setter_touched is False
@@ -983,6 +1010,8 @@ def test_the_summary_uses_the_schema_s_camel_case(stage: SetContactDetector) -> 
         "setContact": SET,
         "setterTouched": True,
         "setterTrack": SETTER,
+        "otherFrame": None,
+        "otherTrack": None,
         "reversals": [
             {
                 "frame": SET,
@@ -1190,6 +1219,436 @@ def test_the_cli_writes_a_current_version_file_from_a_previous_version_one(
     assert raw["schemaVersion"] == SCHEMA_VERSION
     assert raw["setContact"] == SET
     assert raw["setterTouched"] is True
+
+
+# =============================================================================
+# 7. Another player at the ball is a doubt, not an answer
+# =============================================================================
+
+# The setter stays in ``BOX`` throughout; ``OTHER_BOX`` is ten box widths to his
+# right, so a ball at its hands is well outside the setter's reach (he is seen
+# there and not at the ball). Court positions are metres from ``COURT``'s net.
+
+OTHER_BOX = Rect(x=BOX_LEFT + 10 * BOX_WIDTH, y=BOX_TOP, width=BOX_WIDTH, height=BOX_HEIGHT)
+OTHER_HANDS = at(0.0, 0.0, OTHER_BOX)
+LIBERO = 7
+TEAMMATE_2 = TEAMMATE + 1
+NEAR_NET = MAX_SHORT / 2
+"""Comfortably within ``MAX_SHORT`` of the net."""
+
+
+def other_players(*extra: Player) -> list[Player]:
+    return default_players() + list(extra)
+
+
+def other_note(frame: int, track: int, short: float) -> str:
+    """The note's fixed opening, stated here rather than read off the source."""
+    return (
+        f"the ball turns at frame {frame} at the hands of track {track}, "
+        f"{short:.2f} m short of the net, and never at the setter's (track {SETTER}): "
+        f"another player set, or the setter is misnamed; reversals "
+    )
+
+
+def test_a_reversal_at_a_teammate_s_hands_near_the_net_is_unresolved(
+    stage: SetContactDetector,
+) -> None:
+    observations = everywhere() + everywhere(TEAMMATE, OTHER_BOX, short_of_net(NEAR_NET))
+    result = stage.detect(clip(dip(SET, OTHER_HANDS), observations=observations))
+    assert result.is_resolved is False
+    assert result.setter_touched is None
+    assert result.set_contact is None
+    assert result.setter_track == SETTER
+    assert result.other_frame == SET
+    assert result.other_track == TEAMMATE
+    assert reversal_frames(result) == [SET]
+    assert only_note(result).startswith(other_note(SET, TEAMMATE, NEAR_NET))
+
+
+def test_the_note_lists_every_reversal_after_the_doubt(stage: SetContactDetector) -> None:
+    observations = everywhere() + everywhere(TEAMMATE, OTHER_BOX, short_of_net(NEAR_NET))
+    result = stage.detect(
+        clip(paths(dip(PASS, FAR_AWAY), dip(SET, OTHER_HANDS)), observations=observations)
+    )
+    note = only_note(result)
+    assert f"frame {PASS} (fall" in note
+    assert f"frame {SET} (fall" in note
+
+
+def test_a_teammate_exactly_the_limit_short_of_the_net_counts(stage: SetContactDetector) -> None:
+    observations = everywhere() + everywhere(TEAMMATE, OTHER_BOX, short_of_net(MAX_SHORT))
+    result = stage.detect(clip(dip(SET, OTHER_HANDS), observations=observations))
+    assert result.is_resolved is False
+    assert result.other_track == TEAMMATE
+    assert only_note(result).startswith(other_note(SET, TEAMMATE, MAX_SHORT))
+
+
+def test_a_teammate_further_from_the_net_than_the_limit_does_not_count(
+    stage: SetContactDetector,
+) -> None:
+    """A pass or dig taken deep in the court is no doubt: no setter contact stands."""
+    observations = everywhere() + everywhere(
+        TEAMMATE, OTHER_BOX, short_of_net(MAX_SHORT + 1.0 / 64)
+    )
+    result = stage.detect(clip(dip(SET, OTHER_HANDS), observations=observations))
+    assert result.is_resolved is True
+    assert result.setter_touched is False
+    assert result.other_frame is None
+    assert result.other_track is None
+
+
+def test_a_teammate_past_the_net_counts_however_far(stage: SetContactDetector) -> None:
+    """Past the net is negative, so it is never more than the limit short of it."""
+    past = -3 * MAX_SHORT
+    observations = everywhere() + everywhere(TEAMMATE, OTHER_BOX, short_of_net(past))
+    assert COURT.side_of(short_of_net(past)) is FAR
+    result = stage.detect(clip(dip(SET, OTHER_HANDS), observations=observations))
+    assert result.is_resolved is False
+    assert result.other_track == TEAMMATE
+    assert only_note(result).startswith(other_note(SET, TEAMMATE, past))
+
+
+def test_a_teammate_standing_on_the_net_line_counts(stage: SetContactDetector) -> None:
+    observations = everywhere() + everywhere(TEAMMATE, OTHER_BOX, short_of_net(0.0))
+    result = stage.detect(clip(dip(SET, OTHER_HANDS), observations=observations))
+    assert result.other_track == TEAMMATE
+
+
+def test_the_far_team_analysed_measures_short_of_the_net_on_its_own_half(
+    stage: SetContactDetector,
+) -> None:
+    """With the far team analysed, its own half is beyond the net from the camera."""
+    players = [
+        Player(track_id=OPPONENT, team=FAR, role=PlayerRole.SETTER),
+        Player(track_id=OPPONENT + 1, team=FAR, role=PlayerRole.OUTSIDE),
+    ]
+    near_net = everywhere(OPPONENT) + everywhere(
+        OPPONENT + 1, OTHER_BOX, short_of_net(NEAR_NET, side=FAR)
+    )
+    deep = everywhere(OPPONENT) + everywhere(
+        OPPONENT + 1, OTHER_BOX, short_of_net(2 * MAX_SHORT, side=FAR)
+    )
+    found = stage.detect(
+        clip(dip(SET, OTHER_HANDS), observations=near_net, players=players, analysed=FAR)
+    )
+    clear = stage.detect(
+        clip(dip(SET, OTHER_HANDS), observations=deep, players=players, analysed=FAR)
+    )
+    assert found.other_track == OPPONENT + 1
+    assert only_note(found).startswith(
+        other_note(SET, OPPONENT + 1, NEAR_NET).replace(f"(track {SETTER})", f"(track {OPPONENT})")
+    )
+    assert clear.is_resolved is True
+    assert clear.setter_touched is False
+
+
+def test_the_court_position_is_taken_nearest_the_reversal(stage: SetContactDetector) -> None:
+    """Deep in the court all clip but at the net at the reversal: counts, and the reverse does not."""
+    def track(at_set: Point, elsewhere: Point) -> list[PlayerObservation]:
+        return [
+            box_at(f, TEAMMATE, OTHER_BOX, at_set if f == SET else elsewhere)
+            for f in range(FRAMES)
+        ]
+
+    at_net = stage.detect(
+        clip(
+            dip(SET, OTHER_HANDS),
+            observations=everywhere() + track(short_of_net(NEAR_NET), short_of_net(4 * MAX_SHORT)),
+        )
+    )
+    deep = stage.detect(
+        clip(
+            dip(SET, OTHER_HANDS),
+            observations=everywhere() + track(short_of_net(4 * MAX_SHORT), short_of_net(NEAR_NET)),
+        )
+    )
+    assert at_net.other_track == TEAMMATE
+    assert deep.other_track is None
+    assert deep.setter_touched is False
+
+
+def test_a_teammate_whose_box_is_not_at_the_ball_does_not_count(
+    stage: SetContactDetector,
+) -> None:
+    """Near the net is not enough: the ball must turn at his hands too."""
+    observations = everywhere() + everywhere(TEAMMATE, OTHER_BOX, short_of_net(NEAR_NET))
+    result = stage.detect(
+        clip(dip(SET, at(0.0, 1.0, OTHER_BOX)), observations=observations)
+    )
+    assert result.is_resolved is True
+    assert result.setter_touched is False
+    assert result.other_track is None
+
+
+def test_a_teammate_seen_only_beyond_the_frame_offset_does_not_count(
+    stage: SetContactDetector,
+) -> None:
+    observations = everywhere() + [
+        box_at(f, TEAMMATE, OTHER_BOX, short_of_net(NEAR_NET))
+        for f in range(FRAMES)
+        if abs(f - SET) > OFFSET_FRAMES
+    ]
+    result = stage.detect(clip(dip(SET, OTHER_HANDS), observations=observations))
+    assert result.is_resolved is True
+    assert result.other_track is None
+
+
+def test_the_setter_s_own_set_wins_over_another_player_s_reversal(
+    stage: SetContactDetector,
+) -> None:
+    """Even an earlier reversal at a teammate's hands at the net does not displace the set."""
+    observations = everywhere() + everywhere(TEAMMATE, OTHER_BOX, short_of_net(NEAR_NET))
+    result = stage.detect(
+        clip(paths(dip(PASS, OTHER_HANDS), dip(SET, HANDS)), observations=observations)
+    )
+    assert result.is_resolved is True
+    assert result.set_contact == SET
+    assert result.setter_touched is True
+    assert result.other_frame is None
+    assert result.other_track is None
+
+
+def test_the_libero_at_the_ball_near_the_net_does_not_count(stage: SetContactDetector) -> None:
+    players = other_players(Player(track_id=LIBERO, team=NEAR, role=PlayerRole.LIBERO))
+    observations = everywhere() + everywhere(LIBERO, OTHER_BOX, short_of_net(NEAR_NET))
+    result = stage.detect(clip(dip(SET, OTHER_HANDS), observations=observations, players=players))
+    assert result.is_resolved is True
+    assert result.setter_touched is False
+    assert result.other_track is None
+
+
+def test_the_far_team_at_the_ball_near_the_net_does_not_count(stage: SetContactDetector) -> None:
+    """A blocker on the far side, a metre from the net, with the ball turning at his hands."""
+    observations = everywhere() + everywhere(OPPONENT, OTHER_BOX, short_of_net(NEAR_NET, side=FAR))
+    result = stage.detect(clip(dip(SET, OTHER_HANDS), observations=observations))
+    assert result.is_resolved is True
+    assert result.setter_touched is False
+    assert result.other_track is None
+
+
+def test_a_player_with_no_team_does_not_count(stage: SetContactDetector) -> None:
+    players = other_players(Player(track_id=TEAMMATE_2, team=None, role=None))
+    observations = everywhere() + everywhere(TEAMMATE_2, OTHER_BOX, short_of_net(NEAR_NET))
+    result = stage.detect(clip(dip(SET, OTHER_HANDS), observations=observations, players=players))
+    assert result.is_resolved is True
+    assert result.other_track is None
+
+
+def test_an_untracked_box_at_the_ball_near_the_net_does_not_count(
+    stage: SetContactDetector,
+) -> None:
+    observations = everywhere() + [
+        PlayerObservation(
+            frame_index=f, track_id=None, bounding_box=OTHER_BOX,
+            court_position=short_of_net(NEAR_NET),
+        )
+        for f in range(FRAMES)
+    ]
+    result = stage.detect(clip(dip(SET, OTHER_HANDS), observations=observations))
+    assert result.is_resolved is True
+    assert result.other_track is None
+
+
+def test_an_unknown_role_teammate_counts(stage: SetContactDetector) -> None:
+    """FR-10 marks the others UNKNOWN; only the setter and the libero are left out."""
+    players = other_players(Player(track_id=TEAMMATE_2, team=NEAR, role=PlayerRole.UNKNOWN))
+    observations = everywhere() + everywhere(TEAMMATE_2, OTHER_BOX, short_of_net(NEAR_NET))
+    result = stage.detect(clip(dip(SET, OTHER_HANDS), observations=observations, players=players))
+    assert result.other_track == TEAMMATE_2
+
+
+def test_of_two_teammates_at_one_reversal_the_nearer_the_centre_line_is_named(
+    stage: SetContactDetector,
+) -> None:
+    """The higher id is nearer the ball's line, so the id cannot be what decides."""
+    players = other_players(Player(track_id=TEAMMATE_2, team=NEAR, role=PlayerRole.OUTSIDE))
+    ball = at(0.0, 0.0, OTHER_BOX)
+    offset = Rect(
+        x=OTHER_BOX.x + MAX_REACH / 2 * BOX_WIDTH, y=BOX_TOP, width=BOX_WIDTH, height=BOX_HEIGHT
+    )
+    observations = (
+        everywhere()
+        + everywhere(TEAMMATE, offset, short_of_net(NEAR_NET))
+        + everywhere(TEAMMATE_2, OTHER_BOX, short_of_net(NEAR_NET / 2))
+    )
+    result = stage.detect(clip(dip(SET, ball), observations=observations, players=players))
+    assert result.other_track == TEAMMATE_2
+    assert only_note(result).startswith(other_note(SET, TEAMMATE_2, NEAR_NET / 2))
+
+
+def test_the_nearer_the_centre_line_is_by_distance_not_by_side(
+    stage: SetContactDetector,
+) -> None:
+    """The ball a quarter-reach right of one box's line and half a reach left of the other's.
+
+    The first is nearer; ranking by the signed offset would take the second.
+    """
+    players = other_players(Player(track_id=TEAMMATE_2, team=NEAR, role=PlayerRole.OUTSIDE))
+    ball_right_of = Rect(
+        x=OTHER_BOX.x - MAX_REACH / 4 * BOX_WIDTH, y=BOX_TOP, width=BOX_WIDTH, height=BOX_HEIGHT
+    )
+    ball_left_of = Rect(
+        x=OTHER_BOX.x + MAX_REACH / 2 * BOX_WIDTH, y=BOX_TOP, width=BOX_WIDTH, height=BOX_HEIGHT
+    )
+    observations = (
+        everywhere()
+        + everywhere(TEAMMATE, ball_left_of, short_of_net(NEAR_NET))
+        + everywhere(TEAMMATE_2, ball_right_of, short_of_net(NEAR_NET))
+    )
+    result = stage.detect(clip(dip(SET, OTHER_HANDS), observations=observations, players=players))
+    assert result.other_track == TEAMMATE_2
+
+
+def test_of_two_teammates_equally_placed_the_lower_track_is_named(
+    stage: SetContactDetector,
+) -> None:
+    players = other_players(Player(track_id=TEAMMATE_2, team=NEAR, role=PlayerRole.OUTSIDE))
+    observations = (
+        everywhere()
+        + everywhere(TEAMMATE_2, OTHER_BOX, short_of_net(NEAR_NET / 2))
+        + everywhere(TEAMMATE, OTHER_BOX, short_of_net(NEAR_NET))
+    )
+    result = stage.detect(clip(dip(SET, OTHER_HANDS), observations=observations, players=players))
+    assert result.other_track == TEAMMATE
+    assert only_note(result).startswith(other_note(SET, TEAMMATE, NEAR_NET))
+
+
+def test_a_teammate_too_far_from_the_net_is_passed_over_for_one_near_it(
+    stage: SetContactDetector,
+) -> None:
+    """The nearer-the-line teammate is deep in the court, so the other is named."""
+    players = other_players(Player(track_id=TEAMMATE_2, team=NEAR, role=PlayerRole.OUTSIDE))
+    offset = Rect(
+        x=OTHER_BOX.x + MAX_REACH / 2 * BOX_WIDTH, y=BOX_TOP, width=BOX_WIDTH, height=BOX_HEIGHT
+    )
+    observations = (
+        everywhere()
+        + everywhere(TEAMMATE, OTHER_BOX, short_of_net(2 * MAX_SHORT))
+        + everywhere(TEAMMATE_2, offset, short_of_net(NEAR_NET))
+    )
+    result = stage.detect(clip(dip(SET, OTHER_HANDS), observations=observations, players=players))
+    assert result.other_track == TEAMMATE_2
+
+
+def test_the_first_reversal_at_another_player_s_hands_is_named(
+    stage: SetContactDetector,
+) -> None:
+    players = other_players(Player(track_id=TEAMMATE_2, team=NEAR, role=PlayerRole.OUTSIDE))
+    second_box = Rect(x=BOX_LEFT - 10 * BOX_WIDTH, y=BOX_TOP, width=BOX_WIDTH, height=BOX_HEIGHT)
+    observations = (
+        everywhere()
+        + everywhere(TEAMMATE_2, OTHER_BOX, short_of_net(NEAR_NET))
+        + everywhere(TEAMMATE, second_box, short_of_net(NEAR_NET))
+    )
+    ball = paths(dip(PASS, OTHER_HANDS), dip(SET, at(0.0, 0.0, second_box)))
+    result = stage.detect(clip(ball, observations=observations, players=players))
+    assert result.other_frame == PASS
+    assert result.other_track == TEAMMATE_2
+
+
+def test_a_reversal_with_nobody_near_the_net_is_skipped_for_a_later_one(
+    stage: SetContactDetector,
+) -> None:
+    """The pass at a deep teammate's hands is no doubt; the later one at the net is."""
+    players = other_players(Player(track_id=TEAMMATE_2, team=NEAR, role=PlayerRole.OUTSIDE))
+    second_box = Rect(x=BOX_LEFT - 10 * BOX_WIDTH, y=BOX_TOP, width=BOX_WIDTH, height=BOX_HEIGHT)
+    observations = (
+        everywhere()
+        + everywhere(TEAMMATE_2, OTHER_BOX, short_of_net(2 * MAX_SHORT))
+        + everywhere(TEAMMATE, second_box, short_of_net(NEAR_NET))
+    )
+    ball = paths(dip(PASS, OTHER_HANDS), dip(SET, at(0.0, 0.0, second_box)))
+    result = stage.detect(clip(ball, observations=observations, players=players))
+    assert result.other_frame == SET
+    assert result.other_track == TEAMMATE
+
+
+def test_the_doubt_takes_precedence_over_the_setter_unseen(stage: SetContactDetector) -> None:
+    """The setter is not seen at the reversal; the teammate at the net is named instead."""
+    setter_seen = [box_at(f) for f in range(FRAMES) if abs(f - SET) > OFFSET_FRAMES]
+    observations = setter_seen + everywhere(TEAMMATE, OTHER_BOX, short_of_net(NEAR_NET))
+    result = stage.detect(clip(dip(SET, OTHER_HANDS), observations=observations))
+    assert result.reversals[0].setter_seen is False
+    assert result.is_resolved is False
+    assert result.other_frame == SET
+    assert result.other_track == TEAMMATE
+    note = only_note(result)
+    assert note.startswith(other_note(SET, TEAMMATE, NEAR_NET))
+    assert "cannot be ruled out" not in note
+
+
+def test_the_court_argument_places_the_net() -> None:
+    """A longer court puts the same position further from its net."""
+    longer = CourtModel(half_length=COURT.half_length + 2 * MAX_SHORT)
+    position = short_of_net(NEAR_NET)
+    assert longer.distance_to_net(position) > MAX_SHORT
+    observations = everywhere() + everywhere(TEAMMATE, OTHER_BOX, position)
+    dataset = clip(dip(SET, OTHER_HANDS), observations=observations)
+    default = SetContactDetector(StubConfig(SETTINGS)).detect(dataset)
+    moved = SetContactDetector(StubConfig(SETTINGS), court=longer).detect(dataset)
+    assert default.other_track == TEAMMATE
+    assert moved.other_track is None
+    assert moved.setter_touched is False
+
+
+def test_applying_a_doubt_clears_both_fields(stage: SetContactDetector) -> None:
+    observations = everywhere() + everywhere(TEAMMATE, OTHER_BOX, short_of_net(NEAR_NET))
+    dataset = clip(dip(SET, OTHER_HANDS), observations=observations)
+    dataset.set_contact = PASS
+    dataset.setter_touched = False
+    applied = apply_set_contact(dataset, stage.detect(dataset))
+    assert applied.set_contact is None
+    assert applied.setter_touched is None
+
+
+def test_the_summary_names_the_other_frame_and_track(stage: SetContactDetector) -> None:
+    observations = everywhere() + everywhere(TEAMMATE, OTHER_BOX, short_of_net(NEAR_NET))
+    summary = describe(stage.detect(clip(dip(SET, OTHER_HANDS), observations=observations)))
+    assert summary["isResolved"] is False
+    assert summary["otherFrame"] == SET
+    assert summary["otherTrack"] == TEAMMATE
+    assert summary["setContact"] is None
+    assert summary["setterTouched"] is None
+
+
+# -- The measured distances, against the shipped config -----------------------
+
+# From the module docstring: every set FR-30 found on the USA clips was taken
+# 4.13 m or less short of the net (USA - Bulgaria rally_0065); on rally_0184
+# another player set 7.2 m short, which the check is documented not to see.
+MEASURED_FARTHEST_SET_SHORT = 4.13
+MEASURED_UNSEEN_OTHER_SET_SHORT = 7.2
+
+
+@pytest.mark.parametrize(
+    "short, counted",
+    [(MEASURED_FARTHEST_SET_SHORT, True), (MEASURED_UNSEEN_OTHER_SET_SHORT, False)],
+    ids=["rally_0065", "rally_0184"],
+)
+def test_the_shipped_limit_sees_the_farthest_measured_set_and_not_rally_0184(
+    shipped_stage: SetContactDetector, short: float, counted: bool
+) -> None:
+    observations = everywhere() + everywhere(TEAMMATE, OTHER_BOX, short_of_net(short))
+    result = shipped_stage.detect(clip(dip(SET, OTHER_HANDS), observations=observations))
+    assert (result.other_track == TEAMMATE) is counted
+    assert result.is_resolved is not counted
+
+
+def test_the_cli_exits_two_and_names_the_other_player(
+    tmp_path: Path, config_file: Path, capsys
+) -> None:
+    observations = everywhere() + everywhere(TEAMMATE, OTHER_BOX, short_of_net(NEAR_NET))
+    source = write_dataset(clip(dip(SET, OTHER_HANDS), observations=observations), tmp_path / "in.json")
+    written = tmp_path / "set.json"
+    code = main([str(source), "--config", str(config_file), "--write", str(written)])
+    assert code == EXIT_UNRESOLVED
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["otherFrame"] == SET
+    assert printed["otherTrack"] == TEAMMATE
+    assert printed["notes"][0].startswith(other_note(SET, TEAMMATE, NEAR_NET))
+    restored = read_dataset(written)
+    assert restored.set_contact is None
+    assert restored.setter_touched is None
 
 
 # =============================================================================

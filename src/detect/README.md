@@ -36,11 +36,17 @@ The edge is found per call: the bottom row on which far-side boxes past the marg
 
 The ball (FR-3, ball.py, 2026-12-14)
 
-The ball is found by its own stage in this component, because it uses the same YOLO seam (yolo.py, balls()) and no stage may import another. Deferred until then because YOLO's sports ball class found zero to one ball per still at FR-2's confidence; asked for that class at ball.min_confidence (0.05) on consecutive frames it finds the ball in 49-98% of the frames after serve contact on the six rotation clips, as a smooth arc among noise (a static object found frame after frame; faint hits near the floor). BallTracker joins candidates into paths: a path takes a candidate within ball.max_speed_pixels_per_second, cheapest pair first (one ball, the rest noise); it closes after ball.max_gap_seconds unseen, never filling a gap; it is kept with ball.min_track_points points spanning ball.min_track_travel_pixels. Each frame's position is the longest kept path's point there. Positions are image pixels: the ball is off the plane the calibration maps, and frames[].ballPosition is documented so in schema 0.3.0.
+The ball is found by its own stage in this component, because it uses the same YOLO seam (yolo.py, balls()) and no stage may import another. Deferred until then because YOLO's sports ball class found zero to one ball per still at FR-2's confidence; asked for that class at ball.min_confidence (0.05) on consecutive frames it finds the ball in 49-98% of the frames after serve contact on the six rotation clips, as a smooth arc among noise (a static object found frame after frame; faint hits near the floor). BallTracker joins candidates into paths: a path takes a candidate within ball.max_speed_pixels_per_second, cheapest pair first (one ball, the rest noise); it closes after ball.max_gap_seconds unseen, never filling a gap; it is kept with ball.min_track_points points spanning ball.min_track_travel_pixels. Before that, given the frame's person boxes (the composition root passes FR-2's, at detector.confidence), a candidate is dropped when the body in front of it, the box holding it that reaches lowest in the image, holds it within ball.feet_band_box_heights of its bottom: YOLO's ball class finds shoes, USA - Bulgaria's neon ones in a median 24% of a clip's positions (2026-12-16). Only the body in front, because the ball above the setter's head can sit at a far player's feet behind him. Where two kept paths overlap in time, the lower one's runs reaching into the overlap are cut when every point is within ball.feet_band_box_heights of a box's bottom, above or below: where ball and shoe cannot be told apart the higher is the ball (2026-12-16, rally_0072). Each frame's position is the longest kept path's point there; a frame inside a better path's span where that path has no point stays empty, rather than take a lesser path's point (2026-12-16: on USA - Bulgaria's rally_0152 a shoe path's point at the floor filled a gap in the ball's flight at the set, and FR-30 read no setter contact). Positions are image pixels: the ball is off the plane the calibration maps, and frames[].ballPosition is documented so in schema 0.3.0.
 
 python -m src.detect frames... --dataset d.json --ball --first-index N [--write out.json] runs it; exit 0 when the ball is placed in any frame, 2 when in none.
 
 On the six clips, contact to 4 s after: coverage 24-79%; the path's lowest point between a fall and a rise sits at the set on rotation_2 (194), rotation_5 (198) and rotation_6 (213). The set contact itself is read off the paths by a later stage.
+
+The setter's body before the set (FR-32, pose.py, 2026-12-16)
+
+Lives here for the reason FR-3 does: it uses this component's YOLO seam (yolo.py, YoloPose, a pose model, yolov8m-pose.pt). It reads FR-10's setter and FR-30's set contact from a dataset and measures the setter's 17 keypoints (COCO order, image pixels, each with its confidence) on every frame from pose.window_seconds before the contact up to and including it, writing them on his observations (schema 0.6.0, observations[].keypoints). The setter's pose is the one whose box overlaps his observed box by at least pose.min_box_overlap, by intersection over union, when no other pose's does; two over it is a setter overlapping another player and leaves the frame unmeasured. Measured on the 18 USA - Brazil sets over the second before each: a pose for all 499 frames with a setter box, the best overlap 0.64-0.99, the runner-up at most 0.60 (p99 0.48); the weakest of his shoulder, elbow and wrist points 0.54 or more in 95% of frames. On rally_0031 the written keypoints sit on #11 from his approach to the ball at his hands, checked by eye. It computes no feature and no direction.
+
+python -m src.detect frames... --dataset d.json --pose --first-index N [--write out.json] runs it; the frames are consecutive and must cover the window. Exit 0 when any frame was measured, 2 when none was.
 
 Config
 Key	Meaning
@@ -56,6 +62,11 @@ ball.max_speed_pixels_per_second	1800. Fastest a path may move; the ball's arcs 
 ball.max_gap_seconds	0.17. A path unseen for longer is closed
 ball.min_track_points	6. Fewest points in a kept path
 ball.min_track_travel_pixels	60. Least span of a kept path; a static object moves 0-2 px
+ball.feet_band_box_heights	0.1. A candidate this near the bottom of the body in front is a shoe; a run of path points this near any box's bottom, above or below, under another path is shoes
+
+pose.window_seconds	1.0. The setter is measured this long before the set contact, through it (FR-32)
+pose.min_confidence	0.1. The pose model's people at or above it are considered
+pose.min_box_overlap	0.5. The setter's pose overlaps his box this much and no other pose does
 
 All are starting values from one to six clips. min_box_height_pixels is resolution-dependent and would be wrong at 1080p; see CONTEXT.md section 12.
 
@@ -88,7 +99,9 @@ The transform comes from a dataset file rather than from FR-6/7 directly, becaus
 Files
 File	Holds
 detector.py	PlayerDetector, Detection, DetectionResult, the Detector Protocol
-yolo.py	YoloDetector — the only module here importing ultralytics
+yolo.py	YoloDetector and YoloPose — the only module here importing ultralytics
+ball.py	BallTracker, FR-3
+pose.py	SetterPose, PoseResult, apply_pose, FR-32
 cli.py	main and describe; the composition root
 __init__.py	the stage and its vocabulary, never the model
 The weights are a reproducibility hole

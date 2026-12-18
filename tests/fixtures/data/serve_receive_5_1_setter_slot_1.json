@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "0.4.0",
+  "schemaVersion": "0.6.0",
   "clip": {
     "id": "fixture-5-1-serve-receive-setter-slot-1",
     "sourceFile": "synthetic:5-1-serve-receive-fixture",
@@ -1244,5 +1244,8 @@
   ],
   "serveContact": 10,
   "setContact": null,
-  "setterTouched": null
+  "setterTouched": null,
+  "attackContact": null,
+  "attackTrack": null,
+  "attackZone": null
 }

@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "0.4.0",
+  "schemaVersion": "0.6.0",
   "clip": {
     "id": "fixture-5-1-setter-slot-6",
     "sourceFile": "synthetic:5-1-rotation-fixture",
@@ -532,5 +532,8 @@
   ],
   "serveContact": null,
   "setContact": null,
-  "setterTouched": null
+  "setterTouched": null,
+  "attackContact": null,
+  "attackTrack": null,
+  "attackZone": null
 }

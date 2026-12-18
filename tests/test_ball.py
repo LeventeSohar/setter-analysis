@@ -32,6 +32,7 @@ import pytest
 from src.dataset.io import read_dataset, write_dataset
 from src.dataset.schema import ClipMetadata, Dataset, Frame, Point, Rect, Size
 from src.detect.ball import (
+    CONFIG_KEY_FEET_BAND,
     CONFIG_KEY_MAX_GAP,
     CONFIG_KEY_MAX_SPEED,
     CONFIG_KEY_MIN_CONFIDENCE,
@@ -44,6 +45,14 @@ from src.detect.ball import (
     apply_ball,
 )
 from src.detect.cli import EXIT_EMPTY, EXIT_FAILED, EXIT_FOUND, describe_ball, main
+from src.detect.detector import (
+    CONFIG_KEY_CONFIDENCE,
+    CONFIG_KEY_COURT_MARGIN,
+    CONFIG_KEY_FAR_MARGIN,
+    CONFIG_KEY_MIN_BOX_HEIGHT,
+    CONFIG_KEY_OCCLUDER_FRACTION,
+    CONFIG_KEY_OCCLUDER_TOLERANCE,
+)
 
 # Seconds between frames: exact in binary, so elapsed times compare exactly.
 FRAME = 0.125
@@ -55,6 +64,8 @@ MAX_GAP = 2 * FRAME
 MIN_CONFIDENCE = 0.3
 MIN_POINTS = 3
 MIN_TRAVEL = 15.0
+# A quarter of a box height: exact in binary, so the band's edge is exact too.
+FEET_BAND = 0.25
 
 SETTINGS = {
     CONFIG_KEY_MIN_CONFIDENCE: MIN_CONFIDENCE,
@@ -62,6 +73,7 @@ SETTINGS = {
     CONFIG_KEY_MAX_GAP: MAX_GAP,
     CONFIG_KEY_MIN_POINTS: MIN_POINTS,
     CONFIG_KEY_MIN_TRAVEL: MIN_TRAVEL,
+    CONFIG_KEY_FEET_BAND: FEET_BAND,
 }
 
 # For tests about joining rather than keeping: any path of two points that moves
@@ -74,7 +86,10 @@ NUMBER_KEYS = (
     CONFIG_KEY_MAX_SPEED,
     CONFIG_KEY_MAX_GAP,
     CONFIG_KEY_MIN_TRAVEL,
+    CONFIG_KEY_FEET_BAND,
 )
+# The keys bounded above by 1: a confidence, and a fraction of a box height.
+FRACTION_KEYS = (CONFIG_KEY_MIN_CONFIDENCE, CONFIG_KEY_FEET_BAND)
 
 
 class StubConfig:
@@ -90,15 +105,29 @@ class StubConfig:
 
 
 class StubFinder:
-    """A ``BallFinder`` returning the boxes it was given for each image object."""
+    """A ``BallFinder`` returning the boxes it was given for each image object.
 
-    def __init__(self, per_image: dict[Any, Sequence[tuple[Rect, float]]]) -> None:
+    ``seen`` records the images ``balls`` was asked about and ``both`` those
+    ``people_and_balls`` was, so a test can tell which call the stage made.
+    """
+
+    def __init__(
+        self,
+        per_image: dict[Any, Sequence[tuple[Rect, float]]],
+        people: dict[Any, Sequence[tuple[Rect, float]]] | None = None,
+    ) -> None:
         self._per_image = per_image
+        self._people = {} if people is None else people
         self.seen: list[Any] = []
+        self.both: list[Any] = []
 
     def balls(self, image: Any) -> Sequence[tuple[Rect, float]]:
         self.seen.append(image)
         return self._per_image.get(image, [])
+
+    def people_and_balls(self, image: Any) -> tuple[Sequence, Sequence]:
+        self.both.append(image)
+        return self._people.get(image, []), self._per_image.get(image, [])
 
 
 def tracker(**overrides: object) -> BallTracker:
@@ -163,19 +192,22 @@ def test_a_number_that_is_not_finite_and_positive_is_refused(key: str, value: fl
         tracker(**{key: value})
 
 
-def test_a_confidence_above_one_is_refused_naming_the_bound() -> None:
-    with pytest.raises(
-        BallError, match=rf"^{re.escape(CONFIG_KEY_MIN_CONFIDENCE)} .*at most 1, got 1\.5"
-    ):
-        tracker(**{CONFIG_KEY_MIN_CONFIDENCE: 1.5})
+@pytest.mark.parametrize("key", FRACTION_KEYS)
+def test_a_fraction_above_one_is_refused_naming_the_bound(key: str) -> None:
+    with pytest.raises(BallError, match=rf"^{re.escape(key)} .*at most 1, got 1\.5"):
+        tracker(**{key: 1.5})
 
 
 def test_a_confidence_of_exactly_one_is_accepted() -> None:
     assert tracker(**{CONFIG_KEY_MIN_CONFIDENCE: 1.0}).min_confidence == 1.0
 
 
+def test_a_feet_band_of_exactly_one_box_height_is_accepted() -> None:
+    tracker(**{CONFIG_KEY_FEET_BAND: 1.0})
+
+
 @pytest.mark.parametrize("key", (CONFIG_KEY_MAX_SPEED, CONFIG_KEY_MAX_GAP, CONFIG_KEY_MIN_TRAVEL))
-def test_only_the_confidence_has_an_upper_bound(key: str) -> None:
+def test_only_the_confidence_and_the_feet_band_have_an_upper_bound(key: str) -> None:
     tracker(**{key: 1e6})
 
 
@@ -539,6 +571,155 @@ def test_a_dropped_path_places_nothing() -> None:
     assert sorted(result.positions) == [0, 1, 2, 3]
 
 
+# -- 4f'. Claim: a better path's span is its own, gaps included ------------------
+#
+# The module docstring: ties go to the larger summed confidence, "then to the
+# path starting first"; a frame between a better path's first and last point
+# where it has no point gets no position, even when a lesser path has one there;
+# a lesser path still places frames outside every better path's span; coverage
+# is the share of frames with a position. Every path below lies 200 px or more
+# from every other, far beyond one step at MAX_SPEED, so none joins another.
+
+
+def placed(result: BallResult) -> dict[int, tuple[float, float]]:
+    return {f: (p.x, p.y) for f, p in sorted(result.positions.items())}
+
+
+def test_of_two_paths_equal_in_length_and_confidence_the_one_starting_first_places_the_shared_frames() -> None:
+    # The earlier path lies to the RIGHT of the later one, so a tie decided by
+    # x, or by the later start, would pick the other.
+    early = [ball(f, 500.0 + f * STEP, 300.0) for f in (0, 1, 2, 3)]
+    late = [ball(f, f * STEP, 100.0) for f in (2, 3, 4, 5)]
+    result = tracker().track(late + early, times(6))
+    assert sum(p.confidence for p in early) == sum(p.confidence for p in late)
+    assert placed(result) == {
+        0: (500.0, 300.0),
+        1: (510.0, 300.0),
+        2: (520.0, 300.0),
+        3: (530.0, 300.0),
+        4: (40.0, 100.0),
+        5: (50.0, 100.0),
+    }
+
+
+def test_the_start_frame_breaks_a_tie_whatever_order_the_candidates_arrive_in() -> None:
+    early = [ball(f, 500.0 + f * STEP, 300.0) for f in (0, 1, 2, 3)]
+    late = [ball(f, f * STEP, 100.0) for f in (2, 3, 4, 5)]
+    forwards = tracker().track(early + late, times(6))
+    backwards = tracker().track(list(reversed(late + early)), times(6))
+    assert placed(forwards) == placed(backwards)
+    assert forwards.position(2) == Point(x=520.0, y=300.0)
+
+
+def test_a_frame_in_a_better_path_s_gap_gets_no_position_though_a_lesser_path_holds_it() -> None:
+    # Better: frames 0-2 and 4-5, the gap at 3 within MAX_GAP, so one path of
+    # five points spanning 0-5. Lesser: three points at 2-4, 300 px away.
+    better = moving([0, 1, 2, 4, 5])
+    lesser = [ball(f, 500.0 + f * STEP, 400.0) for f in (2, 3, 4)]
+    result = tracker().track(better + lesser, times(6))
+    assert len(result.tracks) == 2
+    assert result.position(3) is None
+    assert placed(result) == {
+        0: (0.0, 100.0),
+        1: (10.0, 100.0),
+        2: (20.0, 100.0),
+        4: (40.0, 100.0),
+        5: (50.0, 100.0),
+    }
+
+
+def test_a_path_whose_every_point_lies_in_a_better_span_is_still_kept_and_counted() -> None:
+    # Placing nothing is not being dropped: the lesser path is reported.
+    better = moving([0, 1, 2, 4, 5])
+    lesser = [ball(f, 500.0 + f * STEP, 400.0) for f in (2, 3, 4)]
+    result = tracker().track(better + lesser, times(6))
+    assert result.dropped_tracks == 0
+    assert [t.first_frame for t in result.tracks] == [0, 2]
+    assert any("2 ball path(s) kept" in note for note in result.notes), result.notes
+
+
+def test_a_lesser_path_places_the_frames_outside_the_better_path_s_span() -> None:
+    # Better: six points, frames 0-5. Lesser: four points, frames 4-7. Frames 4
+    # and 5 are the better path's; 6 and 7 lie outside its span, so the lesser
+    # path's.
+    better = moving(range(6))
+    lesser = [ball(f, 500.0 + f * STEP, 400.0) for f in (4, 5, 6, 7)]
+    result = tracker().track(better + lesser, times(8))
+    assert placed(result) == {
+        0: (0.0, 100.0),
+        1: (10.0, 100.0),
+        2: (20.0, 100.0),
+        3: (30.0, 100.0),
+        4: (40.0, 100.0),
+        5: (50.0, 100.0),
+        6: (560.0, 400.0),
+        7: (570.0, 400.0),
+    }
+
+
+def test_a_lesser_path_places_frames_before_a_better_path_starts() -> None:
+    better = [ball(f, f * STEP, 100.0) for f in range(4, 10)]
+    lesser = [ball(f, 500.0 + f * STEP, 400.0) for f in (2, 3, 4, 5)]
+    result = tracker().track(better + lesser, times(10))
+    assert result.position(2) == Point(x=520.0, y=400.0)
+    assert result.position(3) == Point(x=530.0, y=400.0)
+    assert result.position(4) == Point(x=40.0, y=100.0)
+    assert result.position(5) == Point(x=50.0, y=100.0)
+
+
+def test_every_better_path_s_span_blocks_not_only_the_best_s() -> None:
+    # Best: frames 0-5 (six points). Second: frames 7, 8, 10, 11 (four, a gap at
+    # 9). Third: frames 8-10 (three). Frame 9 lies outside the best's span but
+    # inside the second's, where the second has no point: nobody places it.
+    best = moving(range(6))
+    second = [ball(f, 500.0 + f * STEP, 400.0) for f in (7, 8, 10, 11)]
+    third = [ball(f, 900.0 + f * STEP, 700.0) for f in (8, 9, 10)]
+    result = tracker().track(best + second + third, times(12))
+    assert len(result.tracks) == 3
+    assert result.position(9) is None
+    assert result.position(8) == Point(x=580.0, y=400.0)
+    assert result.position(10) == Point(x=600.0, y=400.0)
+
+
+def test_coverage_counts_only_the_frames_given_a_position() -> None:
+    # Frames 0-7. Better (five points): 0-2 and 4-5. Lesser (four points):
+    # 3-6, its 3 in the better path's gap, 4-5 under its points, 6 outside its
+    # span. Placed: 0, 1, 2, 4, 5, 6 -- six of eight; frame 3 is held by a kept
+    # path and still does not count.
+    better = moving([0, 1, 2, 4, 5])
+    lesser = [ball(f, 500.0 + f * STEP, 400.0) for f in (3, 4, 5, 6)]
+    result = tracker().track(better + lesser, times(8))
+    assert sorted(result.positions) == [0, 1, 2, 4, 5, 6]
+    assert result.coverage == 6 / 8
+    assert any("placed in 6 frames (75%)" in note for note in result.notes), result.notes
+
+
+# rally_0152 of USA - Bulgaria, frames 206-214, from the module docstring: the
+# ball falling through (825, 112) at frame 210 and (830, 136) at 212, unseen at
+# 211, where a shoe path's point sat at floor level, (562, 467). The ball moves
+# 2.5 px across and 12 px down a frame, so its two-frame step over the gap is
+# 24.5 px in 0.25 s; the speed limit is raised to let that join and stays far
+# under the 430 px between the ball and the shoe.
+RALLY_0152_MAX_SPEED = 200.0
+
+
+def rally_0152_ball(frame: int) -> BallCandidate:
+    return ball(frame, 825.0 + 2.5 * (frame - 210), 112.0 + 12.0 * (frame - 210))
+
+
+def test_a_shoe_in_the_ball_s_unseen_frame_is_not_taken_for_the_ball() -> None:
+    falling = [rally_0152_ball(f) for f in (206, 207, 208, 209, 210, 212, 213, 214)]
+    shoe = [ball(209, 546.0, 467.0), ball(210, 554.0, 467.0), ball(211, 562.0, 467.0)]
+    result = tracker(**{CONFIG_KEY_MAX_SPEED: RALLY_0152_MAX_SPEED}).track(
+        falling + shoe, times(220)
+    )
+    assert [len(t.points) for t in result.tracks] == [8, 3]
+    assert result.position(210) == Point(x=825.0, y=112.0)
+    assert result.position(212) == Point(x=830.0, y=136.0)
+    assert result.position(211) is None
+    assert all(p.y < 467.0 for p in result.positions.values())
+
+
 # -- 4g. Claim: track ids from 1 in order of first frame -----------------------
 
 
@@ -563,6 +744,819 @@ def test_frames_are_walked_in_time_order_whatever_order_the_timestamps_arrive_in
     result = tracker().track(moving(range(5)), stamps)
     assert len(result.tracks) == 1
     assert [p.frame_index for p in result.tracks[0].points] == [0, 1, 2, 3, 4]
+
+
+# -- 4h. Claim: a candidate at the feet of the body in front is dropped ---------
+#
+# Geometry is in image pixels, y down. A standing player's box: 80 px tall, so
+# the feet band is FEET_BAND * 80 = 20 px above its bottom edge at y=180.
+
+PLAYER = Rect(x=100.0, y=100.0, width=40.0, height=80.0)
+PLAYER_BOTTOM = PLAYER.y + PLAYER.height
+PLAYER_CENTRE_X = PLAYER.x + PLAYER.width / 2
+BAND_TOP = PLAYER_BOTTOM - FEET_BAND * PLAYER.height
+# One pixel: the smallest step that is plainly on the other side of an edge.
+PIXEL = 1.0
+
+
+def at(frame: int, x: float, y: float) -> BallCandidate:
+    return ball(frame, x, y)
+
+
+def test_a_candidate_at_a_lone_player_s_shoes_is_dropped() -> None:
+    shoe = at(0, PLAYER_CENTRE_X, PLAYER_BOTTOM - PIXEL)
+    result = permissive().track([shoe], times(1), {0: [PLAYER]})
+    assert result.feet_dropped == 1
+    assert result.candidate_count == 0
+
+
+def test_a_candidate_on_the_box_s_bottom_edge_is_dropped() -> None:
+    result = permissive().track([at(0, PLAYER_CENTRE_X, PLAYER_BOTTOM)], times(1), {0: [PLAYER]})
+    assert result.feet_dropped == 1
+
+
+def test_a_candidate_exactly_at_the_top_of_the_feet_band_is_dropped() -> None:
+    result = permissive().track([at(0, PLAYER_CENTRE_X, BAND_TOP)], times(1), {0: [PLAYER]})
+    assert result.feet_dropped == 1
+
+
+def test_a_candidate_just_above_the_feet_band_is_kept() -> None:
+    result = permissive().track(
+        [at(0, PLAYER_CENTRE_X, BAND_TOP - PIXEL)], times(1), {0: [PLAYER]}
+    )
+    assert result.feet_dropped == 0
+    assert result.candidate_count == 1
+
+
+def test_the_band_scales_with_the_box_height() -> None:
+    # The same 15 px above the feet: inside a tall body's band, outside a short one's.
+    tall = Rect(x=100.0, y=20.0, width=40.0, height=160.0)
+    short = Rect(x=100.0, y=140.0, width=40.0, height=40.0)
+    point = at(0, PLAYER_CENTRE_X, PLAYER_BOTTOM - 15.0)
+    assert 15.0 <= FEET_BAND * tall.height and 15.0 > FEET_BAND * short.height
+    assert permissive().track([point], times(1), {0: [tall]}).feet_dropped == 1
+    assert permissive().track([point], times(1), {0: [short]}).feet_dropped == 0
+
+
+def test_the_ball_at_a_player_s_hands_is_kept() -> None:
+    hands = at(0, PLAYER_CENTRE_X, PLAYER.y + PIXEL)
+    result = permissive().track([hands], times(1), {0: [PLAYER]})
+    assert result.feet_dropped == 0
+
+
+@pytest.mark.parametrize(
+    "x", (PLAYER.x - PIXEL, PLAYER.x + PLAYER.width + PIXEL), ids=("left", "right")
+)
+def test_a_point_level_with_the_feet_but_outside_the_box_s_width_is_kept(x: float) -> None:
+    result = permissive().track([at(0, x, PLAYER_BOTTOM - PIXEL)], times(1), {0: [PLAYER]})
+    assert result.feet_dropped == 0
+
+
+@pytest.mark.parametrize("x", (PLAYER.x, PLAYER.x + PLAYER.width), ids=("left", "right"))
+def test_a_point_on_the_box_s_side_edge_at_the_feet_is_dropped(x: float) -> None:
+    result = permissive().track([at(0, x, PLAYER_BOTTOM - PIXEL)], times(1), {0: [PLAYER]})
+    assert result.feet_dropped == 1
+
+
+def test_a_point_below_the_box_is_kept() -> None:
+    result = permissive().track(
+        [at(0, PLAYER_CENTRE_X, PLAYER_BOTTOM + PIXEL)], times(1), {0: [PLAYER]}
+    )
+    assert result.feet_dropped == 0
+
+
+# rally_0180's set, as the module docstring describes it: the ball above the
+# setter's head lies in the bottom band of a far player standing behind him.
+# The far player is smaller and higher in the image, his feet just below the
+# ball; the setter's box holds the ball near its top.
+SETTER = PLAYER
+FAR_PLAYER = Rect(x=90.0, y=40.0, width=50.0, height=64.0)
+OVER_THE_SETTER = Point(x=PLAYER_CENTRE_X, y=SETTER.y + 0.5 * PIXEL)
+
+
+def assert_the_set_example_is_in_the_far_player_s_band_only() -> None:
+    """The geometry's own precondition, so the tests below test what they say."""
+    far_bottom = FAR_PLAYER.y + FAR_PLAYER.height
+    assert far_bottom - OVER_THE_SETTER.y <= FEET_BAND * FAR_PLAYER.height
+    assert FAR_PLAYER.x <= OVER_THE_SETTER.x <= FAR_PLAYER.x + FAR_PLAYER.width
+    assert PLAYER_BOTTOM - OVER_THE_SETTER.y > FEET_BAND * SETTER.height
+
+
+@pytest.mark.parametrize("order", ("setter_first", "far_first"))
+def test_the_ball_over_the_setter_s_head_at_a_far_player_s_feet_is_kept(order: str) -> None:
+    assert_the_set_example_is_in_the_far_player_s_band_only()
+    boxes = [SETTER, FAR_PLAYER] if order == "setter_first" else [FAR_PLAYER, SETTER]
+    candidate = at(0, OVER_THE_SETTER.x, OVER_THE_SETTER.y)
+    result = permissive().track([candidate], times(1), {0: boxes})
+    assert result.feet_dropped == 0
+    assert result.candidate_count == 1
+
+
+def test_the_far_player_alone_would_drop_the_same_point() -> None:
+    # The point is a shoe of the far player's when nobody stands in front of it,
+    # so the setter's box is what keeps it above.
+    candidate = at(0, OVER_THE_SETTER.x, OVER_THE_SETTER.y)
+    result = permissive().track([candidate], times(1), {0: [FAR_PLAYER]})
+    assert result.feet_dropped == 1
+
+
+def test_the_band_that_decides_is_the_front_body_s_even_when_listed_second() -> None:
+    # A shorter box ending a pixel higher also holds the point, but far above
+    # its own band; the player's box reaches lower, and in his band it is a shoe.
+    other = Rect(x=PLAYER.x, y=PLAYER_BOTTOM - PIXEL - 40.0, width=PLAYER.width, height=40.0)
+    shoe = at(0, PLAYER_CENTRE_X, PLAYER_BOTTOM - 15.0)
+    other_bottom = other.y + other.height
+    assert other.y <= shoe.position.y <= other_bottom < PLAYER_BOTTOM
+    assert other_bottom - shoe.position.y > FEET_BAND * other.height
+    result = permissive().track([shoe], times(1), {0: [other, PLAYER]})
+    assert result.feet_dropped == 1
+
+
+# Two players standing on one image row: the nearer looks taller. A point 15 px
+# above their shared bottom is inside the tall one's band (20 px) and outside the
+# short one's (10 px), so which is in front decides it.
+TALL = Rect(x=100.0, y=100.0, width=40.0, height=80.0)
+SHORT = Rect(x=110.0, y=140.0, width=20.0, height=40.0)
+BETWEEN_BANDS = Point(x=PLAYER_CENTRE_X, y=PLAYER_BOTTOM - 15.0)
+
+
+def assert_between_the_two_bands(tall: Rect, short: Rect) -> None:
+    """The geometry's own precondition: the point is held by both, in the tall band only."""
+    for box in (tall, short):
+        assert box.x <= BETWEEN_BANDS.x <= box.x + box.width
+        assert box.y <= BETWEEN_BANDS.y <= box.y + box.height
+    assert tall.y + tall.height - BETWEEN_BANDS.y <= FEET_BAND * tall.height
+    assert short.y + short.height - BETWEEN_BANDS.y > FEET_BAND * short.height
+
+
+@pytest.mark.parametrize("order", ("tall_first", "short_first"))
+def test_of_two_boxes_reaching_equally_low_the_taller_is_in_front(order: str) -> None:
+    assert TALL.y + TALL.height == SHORT.y + SHORT.height
+    assert_between_the_two_bands(TALL, SHORT)
+    boxes = [TALL, SHORT] if order == "tall_first" else [SHORT, TALL]
+    candidate = at(0, BETWEEN_BANDS.x, BETWEEN_BANDS.y)
+    result = permissive().track([candidate], times(1), {0: boxes})
+    assert result.feet_dropped == 1
+
+
+@pytest.mark.parametrize("order", ("tall_first", "short_first"))
+def test_a_shorter_box_reaching_lower_is_in_front_of_a_taller_one(order: str) -> None:
+    # Height only breaks a tie: a pixel lower is nearer the camera whatever the size.
+    short = Rect(x=SHORT.x, y=SHORT.y + PIXEL, width=SHORT.width, height=SHORT.height)
+    assert short.y + short.height > TALL.y + TALL.height
+    assert_between_the_two_bands(TALL, short)
+    boxes = [TALL, short] if order == "tall_first" else [short, TALL]
+    candidate = at(0, BETWEEN_BANDS.x, BETWEEN_BANDS.y)
+    result = permissive().track([candidate], times(1), {0: boxes})
+    assert result.feet_dropped == 0
+
+
+def test_no_people_given_drops_nothing_and_says_nothing_of_feet() -> None:
+    shoe = at(0, PLAYER_CENTRE_X, PLAYER_BOTTOM - PIXEL)
+    result = permissive().track([shoe], times(1))
+    assert result.feet_dropped == 0
+    assert result.candidate_count == 1
+    assert not any("box heights of the bottom" in note for note in result.notes), result.notes
+
+
+def test_a_frame_with_no_people_listed_drops_nothing_in_it() -> None:
+    shoe = at(1, PLAYER_CENTRE_X, PLAYER_BOTTOM - PIXEL)
+    result = permissive().track([shoe], times(2), {0: [PLAYER]})
+    assert result.feet_dropped == 0
+
+
+def test_a_person_drops_only_candidates_in_his_own_frame() -> None:
+    shoes = [at(0, PLAYER_CENTRE_X, PLAYER_BOTTOM - PIXEL), at(1, PLAYER_CENTRE_X, PLAYER_BOTTOM - PIXEL)]
+    result = permissive().track(shoes, times(2), {0: [PLAYER], 1: []})
+    assert result.feet_dropped == 1
+    assert result.candidate_count == 1
+
+
+def test_a_faint_candidate_at_the_feet_counts_as_faint_not_as_a_shoe() -> None:
+    faint = ball(0, PLAYER_CENTRE_X, PLAYER_BOTTOM - PIXEL, confidence=MIN_CONFIDENCE / 2)
+    result = permissive().track([faint], times(1), {0: [PLAYER]})
+    assert result.feet_dropped == 0
+
+
+def test_a_shoe_beside_the_ball_s_path_no_longer_steals_it() -> None:
+    # Frame 2 holds the ball one STEP on and a shoe half a STEP on. Without the
+    # people the shoe is the cheaper pair and the path breaks at it.
+    path = moving(range(5))
+    shoe_x = path[1].position.x + STEP / 2
+    foot = Rect(x=shoe_x - 2.0, y=path[2].position.y - 79.0, width=4.0, height=80.0)
+    shoe = at(2, shoe_x, path[2].position.y)
+    assert foot.y + foot.height - shoe.position.y <= FEET_BAND * foot.height
+    assert not (foot.x <= path[2].position.x <= foot.x + foot.width)
+    blind = tracker().track(path + [shoe], times(5))
+    assert blind.tracks[0].points == (path[0], path[1], shoe), "the shoe no longer steals the path"
+    seeing = tracker().track(path + [shoe], times(5), {2: [foot]})
+    assert len(seeing.tracks) == 1
+    assert seeing.tracks[0].points == tuple(path)
+    assert seeing.feet_dropped == 1
+
+
+def test_the_note_names_the_shoes_dropped_and_the_band() -> None:
+    shoes = [at(f, PLAYER_CENTRE_X, PLAYER_BOTTOM - PIXEL) for f in range(3)]
+    result = permissive().track(shoes, times(3), {f: [PLAYER] for f in range(3)})
+    assert (
+        f"3 candidate(s) dropped within {FEET_BAND:g} box heights of the bottom of the body "
+        f"in front: a shoe, not the ball"
+    ) in result.notes
+
+
+def test_the_note_says_none_were_dropped_when_people_were_given() -> None:
+    result = permissive().track(moving(range(3)), times(3), {})
+    assert any(note.startswith("0 candidate(s) dropped within") for note in result.notes)
+
+
+def test_shoes_are_not_counted_as_candidates_in_the_note() -> None:
+    candidates = moving(range(4)) + [at(0, PLAYER_CENTRE_X + 500.0, PLAYER_BOTTOM)]
+    shifted = Rect(x=PLAYER.x + 500.0, y=PLAYER.y, width=PLAYER.width, height=PLAYER.height)
+    result = permissive().track(candidates, times(4), {0: [shifted]})
+    assert result.candidate_count == 4
+    assert any("from 4 candidates" in note for note in result.notes), result.notes
+
+
+# -- 4i. detect: person boxes from the same model call, at person_confidence ---
+
+
+SHOE_BOX = Rect(x=PLAYER_CENTRE_X - 2.0, y=PLAYER_BOTTOM - 4.0, width=4.0, height=4.0)
+
+
+def test_detect_without_a_person_confidence_asks_only_for_balls_and_drops_nothing() -> None:
+    finder = StubFinder({"a": [(SHOE_BOX, 0.9)]}, people={"a": [(PLAYER, 0.99)]})
+    result = permissive().detect(["a"], times(1), [0], finder)
+    assert finder.seen == ["a"] and finder.both == []
+    assert result.feet_dropped == 0
+    assert result.candidate_count == 1
+
+
+def test_detect_with_a_person_confidence_asks_for_both_in_one_call_per_image() -> None:
+    finder = StubFinder({}, people={})
+    permissive().detect(["a", "b"], times(2), [0, 1], finder, person_confidence=0.5)
+    assert finder.both == ["a", "b"] and finder.seen == []
+
+
+def test_detect_drops_a_shoe_by_a_person_exactly_at_the_person_confidence() -> None:
+    finder = StubFinder({"a": [(SHOE_BOX, 0.9)]}, people={"a": [(PLAYER, 0.5)]})
+    result = permissive().detect(["a"], times(1), [0], finder, person_confidence=0.5)
+    assert result.feet_dropped == 1
+
+
+def test_detect_ignores_a_person_under_the_person_confidence() -> None:
+    finder = StubFinder({"a": [(SHOE_BOX, 0.9)]}, people={"a": [(PLAYER, 0.49)]})
+    result = permissive().detect(["a"], times(1), [0], finder, person_confidence=0.5)
+    assert result.feet_dropped == 0
+    assert result.candidate_count == 1
+
+
+@pytest.mark.parametrize(
+    "people_in, dropped", (("a", 0), ("b", 1)), ids=("other_image", "same_image")
+)
+def test_detect_keys_each_image_s_people_to_its_own_frame_index(
+    people_in: str, dropped: int
+) -> None:
+    # Frame indices that are not 0..n-1, and the shoe only in image "b": the
+    # player drops it only when he was found in that same image.
+    finder = StubFinder({"b": [(SHOE_BOX, 0.9)]}, people={people_in: [(PLAYER, 0.9)]})
+    result = permissive().detect(
+        ["a", "b"], {7: 0.0, 8: FRAME}, [7, 8], finder, person_confidence=0.5
+    )
+    assert result.feet_dropped == dropped
+
+
+# -- 4j. Claim: a shoe run in the lower of two overlapping paths is cut --------
+#
+# The ball is a path along BALL_ROW at x = f * STEP; the shoe a path along
+# SHOE_ROW 500 px to the right, so the two never come within a step of each
+# other and never join. A shoe's box is a player 80 px tall (a feet band of
+# FEET_BAND * 80 = 20 px) whose bottom edge sits one pixel above the shoe: the
+# box does not hold the point, so the drop at the feet of the body in front
+# never sees it, and only the cut can remove it.
+
+BALL_ROW = 100.0
+SHOE_ROW = 400.0
+SHOE_OFFSET_X = 500.0
+CUT_PLAYER_HEIGHT = 80.0
+CUT_BAND = FEET_BAND * CUT_PLAYER_HEIGHT
+CUT_NOTE_TAIL = (
+    "point(s) cut from paths below another path at the same time, every point of "
+    "their run at someone's feet: a shoe, not the ball"
+)
+
+
+def ball_path(frames: Iterable[int], y: float = BALL_ROW) -> list[BallCandidate]:
+    return [ball(f, f * STEP, y) for f in frames]
+
+
+def shoe_path(
+    frames: Iterable[int], y: float = SHOE_ROW, offset: float = SHOE_OFFSET_X
+) -> list[BallCandidate]:
+    return [ball(f, offset + f * STEP, y) for f in frames]
+
+
+def box_above(
+    point: BallCandidate,
+    below_bottom: float = PIXEL,
+    left: float = 20.0,
+    right: float = 20.0,
+    height: float = CUT_PLAYER_HEIGHT,
+) -> Rect:
+    """A player's box whose bottom edge lies ``below_bottom`` px above the point.
+
+    Negative puts the bottom below the point, so the box holds it. ``left`` and
+    ``right`` are how far the box reaches either side of the point.
+    """
+    bottom = point.position.y - below_bottom
+    return Rect(x=point.position.x - left, y=bottom - height, width=left + right, height=height)
+
+
+def feet_under(points: Iterable[BallCandidate], **shape: float) -> dict[int, list[Rect]]:
+    """A shoe box above each point, every frame's boxes together."""
+    people: dict[int, list[Rect]] = {}
+    for p in points:
+        people.setdefault(p.frame_index, []).append(box_above(p, **shape))
+    return people
+
+
+def merged(*people: dict[int, list[Rect]]) -> dict[int, list[Rect]]:
+    out: dict[int, list[Rect]] = {}
+    for frames in people:
+        for frame, boxes in frames.items():
+            out.setdefault(frame, []).extend(boxes)
+    return out
+
+
+def frames_of(result: BallResult) -> list[list[int]]:
+    return [[p.frame_index for p in track.points] for track in result.tracks]
+
+
+def assert_not_dropped_at_the_feet(result: BallResult) -> None:
+    """The precondition of every cut test: the shoe got into a path at all."""
+    assert result.feet_dropped == 0
+
+
+def test_a_shoe_path_below_the_ball_at_the_same_frames_is_cut_and_dropped() -> None:
+    ball_points = ball_path(range(6))
+    shoe = shoe_path(range(6))
+    result = tracker().track(ball_points + shoe, times(6), feet_under(shoe))
+    assert_not_dropped_at_the_feet(result)
+    assert frames_of(result) == [[0, 1, 2, 3, 4, 5]]
+    assert result.tracks[0].points == tuple(ball_points)
+    assert [t.track_id for t in result.tracks] == [1]
+    assert result.shoe_cut == 6
+    assert placed(result) == {f: (f * STEP, BALL_ROW) for f in range(6)}
+
+
+def test_without_person_boxes_nothing_is_cut_and_nothing_said_of_cutting() -> None:
+    shoe = shoe_path(range(6))
+    result = tracker().track(ball_path(range(6)) + shoe, times(6))
+    assert frames_of(result) == [[0, 1, 2, 3, 4, 5], [0, 1, 2, 3, 4, 5]]
+    assert result.shoe_cut == 0
+    assert not any(CUT_NOTE_TAIL in note for note in result.notes), result.notes
+
+
+def test_people_given_but_none_in_the_shoe_s_frames_cut_nothing() -> None:
+    shoe = shoe_path(range(6))
+    result = tracker().track(ball_path(range(6)) + shoe, times(6), {})
+    assert len(result.tracks) == 2
+    assert result.shoe_cut == 0
+    assert f"0 {CUT_NOTE_TAIL}" in result.notes
+
+
+def test_a_box_in_another_frame_does_not_put_a_point_at_feet() -> None:
+    # Every shoe box is listed one frame late, so frame 0's shoe has no box at
+    # all and the run is not wholly at feet.
+    shoe = shoe_path(range(6))
+    late = {p.frame_index + 1: [box_above(p)] for p in shoe}
+    result = tracker().track(ball_path(range(6)) + shoe, times(7), late)
+    assert len(result.tracks) == 2
+    assert result.shoe_cut == 0
+
+
+# Which path is lower: the median row of its points in the overlap.
+
+# A step 700 px long per frame: lets one path jump 600 px of rows in the tests
+# below while every pair of paths stays further apart than that.
+JUMP_SPEED = 700.0 / FRAME
+
+
+def test_the_lower_path_is_judged_by_its_rows_in_the_overlap_not_over_the_whole_path() -> None:
+    # The first path runs along row 700 for frames 0-5 and row 100 for 6-9;
+    # the shoe joins at frames 6-9 along row 400. Over the whole path the first
+    # is lower (median 700); in the overlap it is higher (100), so the shoe is cut.
+    first = [ball(f, f * STEP, 700.0 if f < 6 else 100.0) for f in range(10)]
+    shoe = [ball(f, 1000.0 + f * STEP, SHOE_ROW) for f in range(6, 10)]
+    assert sorted(p.position.y for p in first)[len(first) // 2] > SHOE_ROW
+    result = tracker(**{CONFIG_KEY_MAX_SPEED: JUMP_SPEED}).track(
+        first + shoe, times(10), feet_under(shoe)
+    )
+    assert_not_dropped_at_the_feet(result)
+    assert frames_of(result) == [list(range(10))]
+    assert result.shoe_cut == 4
+
+
+def test_an_even_overlap_is_judged_by_the_upper_of_its_two_middle_rows() -> None:
+    # Over four frames the jumping path holds rows 100, 100, 500, 500 and the
+    # other path row 400. The upper median, 500, makes the jumping path the
+    # lower one; the lower median (100) and the mean (300) would not. Every
+    # point of the jumping path is at a shoe box, none of the other's, so only
+    # the jumping path's lowness can cut anything.
+    jumping = [ball(f, f * STEP, y) for f, y in zip(range(4), (100.0, 100.0, 500.0, 500.0))]
+    steady = [ball(f, 1000.0 + f * STEP, SHOE_ROW) for f in range(4)]
+    rows = sorted(p.position.y for p in jumping)
+    assert rows[1] < SHOE_ROW < rows[2] and sum(rows) / 4 < SHOE_ROW
+    result = tracker(**{CONFIG_KEY_MAX_SPEED: JUMP_SPEED}).track(
+        jumping + steady, times(4), feet_under(jumping)
+    )
+    assert_not_dropped_at_the_feet(result)
+    assert [t.points for t in result.tracks] == [tuple(steady)]
+    assert result.shoe_cut == 4
+
+
+def test_of_two_shoe_paths_on_one_row_the_later_in_order_loses_and_the_first_is_kept() -> None:
+    # Equal medians: the code takes the second of the pair, in the order paths
+    # are numbered (first frame, then further left), as the lower. Only one of
+    # the two is ever cut.
+    left = shoe_path(range(6), offset=0.0)
+    right = shoe_path(range(6), offset=SHOE_OFFSET_X)
+    result = tracker().track(right + left, times(6), feet_under(left + right))
+    assert_not_dropped_at_the_feet(result)
+    assert [t.points for t in result.tracks] == [tuple(left)]
+    assert result.shoe_cut == 6
+
+
+def test_the_upper_path_is_never_cut_however_its_points_sit() -> None:
+    # The ball's own points are at feet too; it is the higher, so it stays.
+    ball_points = ball_path(range(6))
+    shoe = shoe_path(range(6))
+    result = tracker().track(ball_points + shoe, times(6), feet_under(ball_points + shoe))
+    assert [t.points for t in result.tracks] == [tuple(ball_points)]
+
+
+def test_a_path_with_no_point_inside_the_overlap_is_not_judged_against_it() -> None:
+    # The upper path is unseen for frames 4-7 (a gap of five frames, allowed
+    # here); the shoe lies wholly in that gap. The spans overlap but the upper
+    # path has no row there to be higher with, so nothing is cut.
+    upper = ball_path([0, 1, 2, 3, 8, 9, 10, 11])
+    shoe = shoe_path([5, 6, 7])
+    result = tracker(**{CONFIG_KEY_MAX_GAP: 5 * FRAME}).track(
+        upper + shoe, times(12), feet_under(shoe)
+    )
+    assert frames_of(result) == [[0, 1, 2, 3, 8, 9, 10, 11], [5, 6, 7]]
+    assert result.shoe_cut == 0
+
+
+def test_paths_that_do_not_overlap_in_time_are_not_compared() -> None:
+    shoe = shoe_path(range(4))
+    later = ball_path(range(6, 10))
+    result = tracker().track(shoe + later, times(10), feet_under(shoe))
+    assert frames_of(result) == [[0, 1, 2, 3], [6, 7, 8, 9]]
+    assert result.shoe_cut == 0
+
+
+def test_every_shoe_path_under_the_ball_is_cut() -> None:
+    ball_points = ball_path(range(6))
+    near = shoe_path(range(6))
+    nearer = shoe_path(range(6), y=700.0, offset=1000.0)
+    result = tracker().track(
+        nearer + ball_points + near, times(6), feet_under(near + nearer)
+    )
+    assert [t.points for t in result.tracks] == [tuple(ball_points)]
+    assert result.shoe_cut == 12
+
+
+# Runs: only those reaching into the overlap are cut, and only whole.
+# A one-frame hole is two frames since the last point, MAX_GAP exactly, so the
+# shoe path continues across it as one path of two runs.
+
+
+def test_a_run_ending_before_the_overlap_is_kept_and_the_one_inside_it_cut() -> None:
+    shoe = shoe_path([0, 1, 2, 4, 5, 6, 7])
+    result = tracker().track(ball_path(range(4, 10)) + shoe, times(10), feet_under(shoe))
+    assert frames_of(result) == [[0, 1, 2], [4, 5, 6, 7, 8, 9]]
+    assert result.shoe_cut == 4
+
+
+def test_a_run_ending_on_the_overlap_s_first_frame_is_cut_whole() -> None:
+    # The ball starts at frame 3, the shoe's first run is 0-3: it reaches into
+    # the overlap by one frame and loses all four. Its second run has no box.
+    shoe = shoe_path([0, 1, 2, 3, 5, 6, 7])
+    first_run = [p for p in shoe if p.frame_index <= 3]
+    result = tracker().track(ball_path(range(3, 10)) + shoe, times(10), feet_under(first_run))
+    assert frames_of(result) == [[3, 4, 5, 6, 7, 8, 9], [5, 6, 7]]
+    assert result.shoe_cut == 4
+
+
+def test_a_run_starting_on_the_overlap_s_last_frame_is_cut_whole() -> None:
+    # The ball ends at frame 6, the shoe's second run is 6-8: one frame inside.
+    # Its first run, 0-4, has no box and stays.
+    shoe = shoe_path([0, 1, 2, 3, 4, 6, 7, 8])
+    second_run = [p for p in shoe if p.frame_index >= 6]
+    result = tracker().track(ball_path(range(7)) + shoe, times(9), feet_under(second_run))
+    assert frames_of(result) == [[0, 1, 2, 3, 4, 5, 6], [0, 1, 2, 3, 4]]
+    assert result.shoe_cut == 3
+
+
+def test_a_run_starting_after_the_overlap_is_kept() -> None:
+    shoe = shoe_path([0, 1, 2, 3, 4, 6, 7, 8])
+    result = tracker().track(ball_path(range(5)) + shoe, times(9), feet_under(shoe))
+    assert frames_of(result) == [[0, 1, 2, 3, 4], [6, 7, 8]]
+    assert result.shoe_cut == 5
+
+
+def test_a_run_with_one_point_away_from_every_foot_is_kept_whole() -> None:
+    shoe = shoe_path(range(6))
+    boxes = feet_under(p for p in shoe if p.frame_index != 3)
+    result = tracker().track(ball_path(range(6)) + shoe, times(6), boxes)
+    assert [t.points for t in result.tracks] == [tuple(ball_path(range(6))), tuple(shoe)]
+    assert result.shoe_cut == 0
+
+
+def test_a_cut_path_is_not_held_to_the_keep_rule_again() -> None:
+    # Before the cut the shoe path has six points; after it, frames 0 and 1:
+    # two points, 10 px apart, under both MIN_POINTS and MIN_TRAVEL. It stays.
+    shoe = shoe_path([0, 1, 3, 4, 5, 6])
+    assert 2 < MIN_POINTS and STEP < MIN_TRAVEL
+    result = tracker().track(ball_path(range(3, 9)) + shoe, times(9), feet_under(shoe))
+    assert frames_of(result) == [[0, 1], [3, 4, 5, 6, 7, 8]]
+    assert result.position(0) == Point(x=SHOE_OFFSET_X, y=SHOE_ROW)
+    assert result.position(1) == Point(x=SHOE_OFFSET_X + STEP, y=SHOE_ROW)
+
+
+# After the cut: the order paths are numbered and ranked in, the pieces a cut
+# leaves, and what the cut does and does not count as dropped.
+
+
+def test_after_a_cut_the_path_starting_first_wins_a_tie_and_ids_follow_first_frames() -> None:
+    # The shoe path starts at frame 0 and loses its run 0-2 under the ball,
+    # leaving frames 4-7. The other path, frames 3-6, matches it in length and
+    # confidence and starts first, so it places frames 4-6; ids run in order
+    # of first frame: 0, 3, 4.
+    upper = ball_path(range(3))
+    shoe = shoe_path([0, 1, 2, 4, 5, 6, 7])
+    other = [ball(f, 1500.0 + f * STEP, 700.0) for f in range(3, 7)]
+    result = tracker().track(
+        upper + shoe + other, times(10), feet_under(p for p in shoe if p.frame_index <= 2)
+    )
+    assert result.shoe_cut == 3
+    assert frames_of(result) == [[0, 1, 2], [3, 4, 5, 6], [4, 5, 6, 7]]
+    assert [t.track_id for t in result.tracks] == [1, 2, 3]
+    assert all(result.position(p.frame_index) == p.position for p in other)
+    assert result.position(7) == Point(x=SHOE_OFFSET_X + 7 * STEP, y=SHOE_ROW)
+
+
+def test_a_cut_in_the_middle_splits_the_path_and_the_ball_above_is_placed() -> None:
+    # The shoe path holds frames 0-2, 4-7 and 9-11; its run 4-7 lies at feet
+    # under the ball. Its pieces either side are two paths, not one spanning
+    # 0-11, so nothing of the shoe's covers frames 4-7 and the ball places them.
+    shoe = shoe_path([0, 1, 2, 4, 5, 6, 7, 9, 10, 11])
+    above = ball_path(range(4, 8))
+    result = tracker().track(
+        shoe + above, times(12), feet_under(p for p in shoe if 4 <= p.frame_index <= 7)
+    )
+    assert result.shoe_cut == 4
+    assert frames_of(result) == [[0, 1, 2], [4, 5, 6, 7], [9, 10, 11]]
+    assert placed(result) == {
+        **{f: (SHOE_OFFSET_X + f * STEP, SHOE_ROW) for f in (0, 1, 2, 9, 10, 11)},
+        **{f: (f * STEP, BALL_ROW) for f in range(4, 8)},
+    }
+
+
+def test_a_piece_left_by_a_split_is_not_held_to_the_keep_rule() -> None:
+    # Frames 0-1 are two points 10 px apart, under MIN_POINTS and MIN_TRAVEL,
+    # and still a path of their own once the run 3-6 between is cut.
+    shoe = shoe_path([0, 1, 3, 4, 5, 6, 8, 9, 10, 11])
+    assert 2 < MIN_POINTS and STEP < MIN_TRAVEL
+    result = tracker().track(
+        shoe + ball_path(range(3, 7)),
+        times(12),
+        feet_under(p for p in shoe if 3 <= p.frame_index <= 6),
+    )
+    assert frames_of(result) == [[0, 1], [3, 4, 5, 6], [8, 9, 10, 11]]
+    assert result.dropped_tracks == 0
+
+
+def test_after_a_cut_every_pair_is_compared_again() -> None:
+    # Three paths from frame 0. The shoe path holds rows 100 for frames 0-4 and
+    # 500 for 6-9, every point at feet; a steady path holds row 300 for 0-9;
+    # the ball holds row 50 for 0-4. Against the steady path the shoe path's
+    # upper median is 100, the higher, and the steady path has nothing at
+    # feet, so that pair cuts nothing. Against the ball the shoe path is lower
+    # and loses frames 0-4. What is left, rows 500 over 6-9, is now the lower
+    # against the steady path, and only comparing that pair again cuts it.
+    shoe = [ball(f, f * STEP, 100.0) for f in range(5)] + [
+        ball(f, f * STEP, 500.0) for f in range(6, 10)
+    ]
+    steady = [ball(f, 500.0 + f * STEP, 300.0) for f in range(10)]
+    upper = [ball(f, 1000.0 + f * STEP, 50.0) for f in range(5)]
+    rows = sorted(p.position.y for p in shoe)
+    assert rows[len(rows) // 2] < 300.0
+    result = tracker(**{CONFIG_KEY_MAX_SPEED: JUMP_SPEED}).track(
+        shoe + steady + upper, times(10), feet_under(shoe)
+    )
+    assert_not_dropped_at_the_feet(result)
+    assert [t.points for t in result.tracks] == [tuple(steady), tuple(upper)]
+    assert result.shoe_cut == 9
+
+
+def test_a_path_the_cut_empties_counts_in_shoe_cut_not_in_dropped() -> None:
+    shoe = shoe_path(range(6))
+    result = tracker().track(ball_path(range(6)) + shoe, times(6), feet_under(shoe))
+    assert result.shoe_cut == 6
+    assert result.dropped_tracks == 0
+    assert any(note.startswith("0 path(s) dropped") for note in result.notes), result.notes
+    assert f"6 {CUT_NOTE_TAIL}" in result.notes
+
+
+def test_dropped_counts_the_keep_rule_s_drops_alongside_a_cut() -> None:
+    # A static object, ten frames on one spot, is the keep rule's one drop.
+    shoe = shoe_path(range(6))
+    static = [ball(f, 900.0, 900.0) for f in range(10)]
+    result = tracker().track(
+        ball_path(range(6)) + shoe + static, times(10), feet_under(shoe)
+    )
+    assert (result.dropped_tracks, result.shoe_cut) == (1, 6)
+    assert any(note.startswith("1 path(s) dropped") for note in result.notes), result.notes
+
+
+# The feet band of the cut: within ``ball.feet_band_box_heights`` of a box's
+# bottom, above it or below it, and within the box's width. A deep box in front
+# holds every shoe here far above its own band, so a shoe inside the shoe box is
+# not dropped at the feet first: the body in front is not the shoe's owner.
+
+
+def front_of(point: BallCandidate) -> Rect:
+    """A box reaching 100 px below the point, twice its own 25%-of-200 band."""
+    return box_above(point, below_bottom=-100.0, height=200.0)
+
+
+@pytest.mark.parametrize(
+    "below_bottom, cut",
+    (
+        (CUT_BAND, True),
+        (CUT_BAND + PIXEL, False),
+        (0.0, True),
+        (-CUT_BAND, True),
+        (-(CUT_BAND + PIXEL), False),
+    ),
+    ids=("band_below", "past_band_below", "on_bottom", "band_above", "past_band_above"),
+)
+def test_the_cut_s_feet_band_reaches_both_sides_of_a_box_s_bottom(
+    below_bottom: float, cut: bool
+) -> None:
+    shoe = shoe_path(range(6))
+    people = merged(
+        feet_under(shoe, below_bottom=below_bottom),
+        {p.frame_index: [front_of(p)] for p in shoe},
+    )
+    assert 100.0 > FEET_BAND * 200.0
+    result = tracker().track(ball_path(range(6)) + shoe, times(6), people)
+    assert_not_dropped_at_the_feet(result)
+    assert len(result.tracks) == (1 if cut else 2)
+    assert result.shoe_cut == (6 if cut else 0)
+
+
+def test_the_band_follows_the_box_s_own_height() -> None:
+    # The same 15 px below the bottom: inside an 80 px player's 20 px band,
+    # outside a 40 px player's 10 px one.
+    shoe = shoe_path(range(6))
+    assert FEET_BAND * 40.0 < 15.0 <= FEET_BAND * CUT_PLAYER_HEIGHT
+    short = tracker().track(
+        ball_path(range(6)) + shoe, times(6), feet_under(shoe, below_bottom=15.0, height=40.0)
+    )
+    tall = tracker().track(
+        ball_path(range(6)) + shoe, times(6), feet_under(shoe, below_bottom=15.0)
+    )
+    assert (short.shoe_cut, tall.shoe_cut) == (0, 6)
+
+
+@pytest.mark.parametrize(
+    "left, right, cut",
+    (
+        (0.0, 40.0, True),
+        (-PIXEL, 40.0 + PIXEL, False),
+        (40.0, 0.0, True),
+        (40.0 + PIXEL, -PIXEL, False),
+    ),
+    ids=("on_left_edge", "left_of_box", "on_right_edge", "right_of_box"),
+)
+def test_the_cut_s_feet_band_spans_the_box_s_width_edges_included(
+    left: float, right: float, cut: bool
+) -> None:
+    shoe = shoe_path(range(6))
+    result = tracker().track(
+        ball_path(range(6)) + shoe, times(6), feet_under(shoe, left=left, right=right)
+    )
+    assert result.shoe_cut == (6 if cut else 0)
+
+
+def test_the_cut_counts_any_box_not_only_the_body_in_front() -> None:
+    # The shoe sits inside a deep box far from its band and inside a short
+    # box's band: the drop at the feet goes by the deep one and keeps it, the
+    # cut by any box and removes it.
+    shoe = shoe_path(range(6))
+    people = merged(
+        feet_under(shoe, below_bottom=-PIXEL), {p.frame_index: [front_of(p)] for p in shoe}
+    )
+    result = tracker().track(ball_path(range(6)) + shoe, times(6), people)
+    assert_not_dropped_at_the_feet(result)
+    assert result.shoe_cut == 6
+
+
+# The reporting.
+
+
+def test_the_note_names_the_points_cut() -> None:
+    shoe = shoe_path([0, 1, 2, 4, 5, 6, 7])
+    result = tracker().track(ball_path(range(4, 10)) + shoe, times(10), feet_under(shoe))
+    assert f"4 {CUT_NOTE_TAIL}" in result.notes
+    assert result.shoe_cut == 4
+
+
+def test_shoe_cut_counts_points_not_paths_or_runs() -> None:
+    # Two shoe paths cut whole, six points each: twelve.
+    ball_points = ball_path(range(6))
+    shoes = shoe_path(range(6)) + shoe_path(range(6), y=700.0, offset=1000.0)
+    result = tracker().track(ball_points + shoes, times(6), feet_under(shoes))
+    assert result.shoe_cut == 12
+    assert f"12 {CUT_NOTE_TAIL}" in result.notes
+
+
+def test_detect_cuts_by_the_people_of_the_same_model_call() -> None:
+    # Boxes 4 px square around each point, so the candidate is the point.
+    ball_points = ball_path(range(6))
+    shoe = shoe_path(range(6))
+
+    def square(p: BallCandidate) -> Rect:
+        return Rect(x=p.position.x - 2.0, y=p.position.y - 2.0, width=4.0, height=4.0)
+
+    found = {f: [(square(p), 0.9) for p in ball_points + shoe if p.frame_index == f] for f in range(6)}
+    people = {p.frame_index: [(box_above(p), 0.9)] for p in shoe}
+    finder = StubFinder(found, people=people)
+    seeing = tracker().detect(list(range(6)), times(6), list(range(6)), finder, person_confidence=0.5)
+    blind = tracker().detect(list(range(6)), times(6), list(range(6)), StubFinder(found, people))
+    assert (seeing.shoe_cut, len(seeing.tracks)) == (6, 1)
+    assert (blind.shoe_cut, len(blind.tracks)) == (0, 2)
+
+
+# rally_0072 of USA - Bulgaria, from the module docstring: the ball falls onto
+# the jumping setter (frames 100-105), goes unseen a frame, and the ball's path
+# then takes his shoe one pixel below his box (frames 107-110) while another
+# path carries the ball rising above him. The setter's box is 120 px tall, a
+# 30 px band; the falling ball sits 50 px or more above his bottom, outside it.
+RALLY_0072_SETTER = Rect(x=600.0, y=280.0, width=60.0, height=120.0)
+RALLY_0072_SHOE = Point(x=630.0, y=RALLY_0072_SETTER.y + RALLY_0072_SETTER.height + PIXEL)
+# The shoe is 51 px from the ball's last point over two frames, 204 px/s; the
+# rising ball 100 px from it, 400 px/s. Between the two, so the path takes the shoe.
+RALLY_0072_MAX_SPEED = 240.0
+
+
+def rally_0072() -> tuple[list[BallCandidate], list[BallCandidate], list[BallCandidate]]:
+    falling = [ball(f, 630.0, 300.0 + STEP * (f - 100)) for f in range(100, 106)]
+    shoe = [ball(f, RALLY_0072_SHOE.x, RALLY_0072_SHOE.y) for f in range(107, 111)]
+    rising = [ball(f, 630.0, 250.0 - STEP * (f - 107)) for f in range(107, 111)]
+    return falling, shoe, rising
+
+
+def test_rally_0072_the_shoe_under_the_jumping_setter_is_cut_and_the_ball_above_placed() -> None:
+    falling, shoe, rising = rally_0072()
+    stage = tracker(**{CONFIG_KEY_MAX_SPEED: RALLY_0072_MAX_SPEED})
+    people = {f: [RALLY_0072_SETTER] for f in range(100, 111)}
+
+    blind = stage.track(falling + shoe + rising, times(120))
+    assert [t.points for t in blind.tracks] == [tuple(falling + shoe), tuple(rising)]
+    assert blind.position(108) == RALLY_0072_SHOE, "the shoe no longer takes the path"
+
+    seeing = stage.track(falling + shoe + rising, times(120), people)
+    assert_not_dropped_at_the_feet(seeing)
+    assert [t.points for t in seeing.tracks] == [tuple(falling), tuple(rising)]
+    assert seeing.shoe_cut == 4
+    assert all(seeing.position(p.frame_index) == p.position for p in falling + rising)
+    assert seeing.position(106) is None
+    assert f"4 {CUT_NOTE_TAIL}" in seeing.notes
+
+
+# rally_0028 of USA - Brazil, from the module docstring: two boxes on the ball
+# at the set, two paths side by side for thirty frames, 14 px apart in rows
+# (more than a step, so they never join), both at the setter's hands near the
+# top of his box. Nothing is at anyone's feet, so nothing is cut.
+RALLY_0028_SETTER = Rect(x=-50.0, y=180.0, width=400.0, height=200.0)
+
+
+def test_rally_0028_two_paths_of_one_ball_side_by_side_are_both_kept() -> None:
+    upper = [ball(f, f * STEP, 200.0) for f in range(30)]
+    lower = [ball(f, f * STEP, 214.0) for f in range(30)]
+    assert math.hypot(STEP, 14.0) > MAX_SPEED * FRAME
+    bottom = RALLY_0028_SETTER.y + RALLY_0028_SETTER.height
+    assert bottom - 214.0 > FEET_BAND * RALLY_0028_SETTER.height
+    result = tracker().track(
+        upper + lower, times(30), {f: [RALLY_0028_SETTER] for f in range(30)}
+    )
+    assert [t.points for t in result.tracks] == [tuple(upper), tuple(lower)]
+    assert result.shoe_cut == 0
+    assert f"0 {CUT_NOTE_TAIL}" in result.notes
+    assert placed(result) == {f: (f * STEP, 200.0) for f in range(30)}
 
 
 # -- 5. What it says it does not do ------------------------------------------
@@ -619,10 +1613,12 @@ def test_the_summary_reports_each_kept_track() -> None:
         "candidates",
         "coverage",
         "droppedTracks",
+        "feetDropped",
         "tracks",
         "notes",
     }
     assert summary["frameCount"] == 10
+    assert summary["feetDropped"] == 0
     assert summary["tracks"] == [{"trackId": 1, "firstFrame": 2, "lastFrame": 6, "points": 4}]
     assert summary["coverage"] == pytest.approx(4 / 10)
     assert summary["droppedTracks"] == 0
@@ -688,6 +1684,7 @@ REAL_SETTINGS = {
     CONFIG_KEY_MAX_GAP: 0.17,
     CONFIG_KEY_MIN_POINTS: 6,
     CONFIG_KEY_MIN_TRAVEL: 60.0,
+    CONFIG_KEY_FEET_BAND: 0.1,
 }
 
 
@@ -761,22 +1758,48 @@ def write_config(path: Path, values: dict[str, object]) -> Path:
     return path
 
 
+# FR-2's keys, which the CLI reads for ``detector.confidence``: the people it
+# drops shoes by are the ones FR-2 would keep. Values are FR-2's own test
+# settings' shape; only the confidence matters here.
+PERSON_CONFIDENCE = 0.5
+DETECTOR_SETTINGS = {
+    CONFIG_KEY_CONFIDENCE: PERSON_CONFIDENCE,
+    CONFIG_KEY_MIN_BOX_HEIGHT: 150.0,
+    CONFIG_KEY_COURT_MARGIN: 2.0,
+    CONFIG_KEY_FAR_MARGIN: 8.0,
+    CONFIG_KEY_OCCLUDER_TOLERANCE: 5.0,
+    CONFIG_KEY_OCCLUDER_FRACTION: 0.5,
+}
+CLI_SETTINGS = {**SETTINGS, **DETECTOR_SETTINGS}
+
+
 @pytest.fixture(name="config_file")
 def config_file_fixture(tmp_path: Path) -> Path:
-    return write_config(tmp_path / "config.yaml", SETTINGS)
+    return write_config(tmp_path / "config.yaml", CLI_SETTINGS)
 
 
 class FakeYolo:
-    """Stands in for the YOLO seam's detector class inside the CLI."""
+    """Stands in for the YOLO seam's detector class inside the CLI.
+
+    ``per_image`` holds each image's balls and ``people`` its people; ``calls``
+    records which method was asked about which image.
+    """
 
     built: list[dict[str, Any]] = []
     per_image: dict[str, Sequence[tuple[Rect, float]]] = {}
+    people: dict[str, Sequence[tuple[Rect, float]]] = {}
+    calls: list[tuple[str, Any]] = []
 
     def __init__(self, **options: Any) -> None:
         FakeYolo.built.append(options)
 
     def balls(self, image: Any) -> Sequence[tuple[Rect, float]]:
+        FakeYolo.calls.append(("balls", image))
         return FakeYolo.per_image.get(image, [])
+
+    def people_and_balls(self, image: Any) -> tuple[Sequence, Sequence]:
+        FakeYolo.calls.append(("people_and_balls", image))
+        return FakeYolo.people.get(image, []), FakeYolo.per_image.get(image, [])
 
 
 @pytest.fixture(name="fake_seams")
@@ -804,6 +1827,8 @@ def fake_seams_fixture(monkeypatch: pytest.MonkeyPatch) -> types.SimpleNamespace
     monkeypatch.setitem(sys.modules, "src.detect.yolo", yolo)
     monkeypatch.setattr(FakeYolo, "built", [])
     monkeypatch.setattr(FakeYolo, "per_image", {})
+    monkeypatch.setattr(FakeYolo, "people", {})
+    monkeypatch.setattr(FakeYolo, "calls", [])
     state = types.SimpleNamespace(frame_error=None, yolo=FakeYolo)
     return state
 
@@ -894,7 +1919,7 @@ def test_the_cli_needs_no_calibration_for_the_ball(
 def test_the_cli_fails_on_a_bad_config_naming_the_key(
     tmp_path: Path, fake_seams, capsys
 ) -> None:
-    config = write_config(tmp_path / "bad.yaml", {**SETTINGS, CONFIG_KEY_MIN_POINTS: 1})
+    config = write_config(tmp_path / "bad.yaml", {**CLI_SETTINGS, CONFIG_KEY_MIN_POINTS: 1})
     code = main(
         frame_paths(tmp_path, 3)
         + ["--dataset", str(source_dataset(tmp_path)), "--config", str(config), "--ball"]
@@ -965,6 +1990,65 @@ def test_the_cli_without_write_leaves_the_dataset_untouched(
         fake_seams.yolo.per_image[Path(path).name] = [(box_at(offset * STEP, 100.0), 0.9)]
     assert main(paths + ["--dataset", str(source), "--config", str(config_file), "--ball"]) == EXIT_FOUND
     assert source.read_bytes() == before
+
+
+def cli_frames_with_a_shoe(tmp_path: Path, person_score: float) -> list[str]:
+    """Six frames of a moving ball; frame 2 also holds a shoe of a player scored ``person_score``."""
+    paths = frame_paths(tmp_path, 6)
+    for offset, path in enumerate(paths):
+        FakeYolo.per_image[Path(path).name] = [(box_at(offset * STEP, 100.0), 0.9)]
+    shoe_frame = Path(paths[2]).name
+    FakeYolo.per_image[shoe_frame] = list(FakeYolo.per_image[shoe_frame]) + [(SHOE_BOX, 0.9)]
+    FakeYolo.people[shoe_frame] = [(PLAYER, person_score)]
+    return paths
+
+
+def test_the_cli_drops_a_shoe_by_a_player_found_at_fr2_s_confidence(
+    tmp_path: Path, config_file: Path, fake_seams, capsys
+) -> None:
+    paths = cli_frames_with_a_shoe(tmp_path, PERSON_CONFIDENCE)
+    code = main(paths + ["--dataset", str(source_dataset(tmp_path)), "--config", str(config_file), "--ball"])
+    assert code == EXIT_FOUND
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["candidates"] == len(paths)
+    assert summary["feetDropped"] == 1
+    assert any(note.startswith("1 candidate(s) dropped within") for note in summary["notes"])
+    assert {name for name, _ in fake_seams.yolo.calls} == {"people_and_balls"}
+
+
+def test_the_cli_does_not_drop_by_a_player_under_fr2_s_confidence(
+    tmp_path: Path, config_file: Path, fake_seams, capsys
+) -> None:
+    paths = cli_frames_with_a_shoe(tmp_path, PERSON_CONFIDENCE - 0.01)
+    main(paths + ["--dataset", str(source_dataset(tmp_path)), "--config", str(config_file), "--ball"])
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["candidates"] == len(paths) + 1
+    assert summary["feetDropped"] == 0
+    assert any(note.startswith("0 candidate(s) dropped within") for note in summary["notes"])
+
+
+def test_the_cli_fails_on_a_bad_detector_confidence_before_building_the_model(
+    tmp_path: Path, fake_seams, capsys
+) -> None:
+    config = write_config(tmp_path / "bad.yaml", {**CLI_SETTINGS, CONFIG_KEY_CONFIDENCE: 1.5})
+    code = main(
+        frame_paths(tmp_path, 3)
+        + ["--dataset", str(source_dataset(tmp_path)), "--config", str(config), "--ball"]
+    )
+    assert code == EXIT_FAILED
+    assert f"{CONFIG_KEY_CONFIDENCE} must be between" in capsys.readouterr().err
+    assert fake_seams.yolo.built == []
+
+
+def test_the_cli_fails_on_a_bad_feet_band_naming_it(tmp_path: Path, fake_seams, capsys) -> None:
+    config = write_config(tmp_path / "bad.yaml", {**CLI_SETTINGS, CONFIG_KEY_FEET_BAND: 2.0})
+    code = main(
+        frame_paths(tmp_path, 3)
+        + ["--dataset", str(source_dataset(tmp_path)), "--config", str(config), "--ball"]
+    )
+    assert code == EXIT_FAILED
+    assert f"{CONFIG_KEY_FEET_BAND} must be a positive number and at most 1" in capsys.readouterr().err
+    assert fake_seams.yolo.built == []
 
 
 # -- 10. The YOLO seam's balls() ----------------------------------------------

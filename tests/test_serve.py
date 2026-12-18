@@ -1,5 +1,5 @@
 """
-Tests for FR-29, serve contact from the server's jump.
+Tests for FR-29, serve contact from the server's jump, or else the ball's.
 
 The stage reads a dataset whose tracks carry FR-8's team and finds the frame in
 which the serving side's server strikes the ball. Every dataset here is built by
@@ -9,7 +9,9 @@ Geometry is stated in the stage's own unit. A box is ``HEIGHT`` pixels tall, a
 standing player's foot edge is at ``STAND_FOOT``, and an observation that
 "rises ``r``" has its foot edge ``r * HEIGHT`` pixels higher in the frame. Every
 rise is a multiple of ``MIN_JUMP``, the stub config's threshold, so no number
-from the shipped config is restated.
+from the shipped config is restated. The ball, read when no jump is found, is
+placed in image rows stated against a standing box's top in box heights, and its
+falls as multiples of ``MIN_BALL_DROP``.
 
 Court positions are *markers*: the stage reads them only to ask ``CourtModel``
 whether a take-off lies behind a baseline, so each is placed relative to the
@@ -19,6 +21,7 @@ model's own ``length`` and ``net_y`` rather than typed as a number of metres.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 import math
 import re
@@ -44,9 +47,16 @@ from src.dataset.schema import (
 )
 from src.serve.cli import EXIT_FAILED, EXIT_RESOLVED, EXIT_UNRESOLVED, describe, main
 from src.serve.detector import (
+    CONFIG_KEY_BALL_SERVER_WINDOW,
+    CONFIG_KEY_EDGE_TOLERANCE,
+    CONFIG_KEY_MAX_BALL_GAP,
     CONFIG_KEY_MAX_JUMP_GAP,
     CONFIG_KEY_MAX_TAKE_OFF,
+    CONFIG_KEY_MIN_BALL_ABOVE_HEAD,
+    CONFIG_KEY_MIN_BALL_DROP,
     CONFIG_KEY_MIN_JUMP,
+    CONFIG_KEY_MIN_NEAR_SERVER,
+    CONFIG_KEY_NEAR_SERVER_WINDOW,
     CONFIG_KEY_STANDING_WINDOW,
     Jump,
     ServeDetector,
@@ -72,17 +82,42 @@ WINDOW_FRAMES = int(STANDING_WINDOW * FPS)
 MAX_TAKE_OFF = 2.5
 MAX_JUMP_GAP = 0.5
 GAP_FRAMES = int(MAX_JUMP_GAP * FPS)
+# The analysed team's server waiting cut off by the frame's bottom edge: how
+# close to the bottom row counts as cut off, how long he must stand there, and
+# how soon after the clip's first frame. None is the shipped value.
+EDGE_TOLERANCE = 4.0
+MIN_NEAR_SERVER = 0.5
+NEAR_SERVER_WINDOW = 2.0
+# The ball's flight, when no jump is found: the seconds that split two flights,
+# the fall in pixels that makes the highest point a candidate, the seconds up to
+# it in which a server must stand behind the baseline, and how many of his box
+# heights the ball must be above his box top. None is the shipped value; the
+# drop and the height are powers of two so the confidence parts are exact.
+MAX_BALL_GAP = 0.2
+MIN_BALL_DROP = 64.0
+BALL_SERVER_WINDOW = 0.5
+MIN_BALL_ABOVE_HEAD = 0.5
 
 SETTINGS = {
     CONFIG_KEY_MIN_JUMP: MIN_JUMP,
     CONFIG_KEY_STANDING_WINDOW: STANDING_WINDOW,
     CONFIG_KEY_MAX_TAKE_OFF: MAX_TAKE_OFF,
     CONFIG_KEY_MAX_JUMP_GAP: MAX_JUMP_GAP,
+    CONFIG_KEY_EDGE_TOLERANCE: EDGE_TOLERANCE,
+    CONFIG_KEY_MIN_NEAR_SERVER: MIN_NEAR_SERVER,
+    CONFIG_KEY_NEAR_SERVER_WINDOW: NEAR_SERVER_WINDOW,
+    CONFIG_KEY_MAX_BALL_GAP: MAX_BALL_GAP,
+    CONFIG_KEY_MIN_BALL_DROP: MIN_BALL_DROP,
+    CONFIG_KEY_BALL_SERVER_WINDOW: BALL_SERVER_WINDOW,
+    CONFIG_KEY_MIN_BALL_ABOVE_HEAD: MIN_BALL_ABOVE_HEAD,
 }
 KEYS = tuple(SETTINGS)
 
 HEIGHT = 200.0
 STAND_FOOT = 400.0
+# The synthetic frame's size; a standing player's feet are well inside it.
+FRAME_WIDTH = 1280
+FRAME_HEIGHT = 720
 STAND_FRAMES = 10
 LAND_FRAMES = 5
 
@@ -183,6 +218,7 @@ def clip(
     analysed: Optional[CourtSide] = NEAR,
     frames: Optional[Iterable[int]] = None,
     serve_contact: Optional[int] = None,
+    frame_height: int = FRAME_HEIGHT,
 ) -> Dataset:
     """A dataset holding these observations.
 
@@ -200,7 +236,7 @@ def clip(
             source_file="synthetic.mp4",
             duration=(last + 1) / FPS,
             frame_rate=FPS,
-            resolution=Size(width=1280, height=720),
+            resolution=Size(width=FRAME_WIDTH, height=frame_height),
         ),
         frames=[Frame(index=i, timestamp=i / FPS) for i in indices],
         observations=observations,
@@ -796,6 +832,721 @@ def test_every_jump_is_reported_whichever_is_chosen(stage: ServeDetector) -> Non
     assert [(j.first, j.last) for j in result.jumps] == spans
 
 
+# -- 4c. When the analysed team serves ----------------------------------------
+
+# The analysed team's server, waiting behind the near baseline out of the
+# picture: his box is cut off by the frame's bottom edge.
+NEAR_SERVER = 12
+# Comfortably longer than MIN_NEAR_SERVER, and comfortably shorter.
+LONG_RUN = int(2 * MIN_NEAR_SERVER * FPS) + 1
+SHORT_RUN = int(MIN_NEAR_SERVER * FPS / 2)
+# Short of the minimum alone, past it when two are joined end to end.
+PART = int(0.8 * MIN_NEAR_SERVER * FPS) + 1
+# A run starting a second after the window has closed: a player chasing the
+# ball off the bottom of the frame mid-rally.
+LATE_START = int((NEAR_SERVER_WINDOW + 1.0) * FPS)
+
+
+def cut_off(
+    frames: Iterable[int], track: int = NEAR_SERVER, foot: float = FRAME_HEIGHT
+) -> list[PlayerObservation]:
+    """A track whose box ends at ``foot``, the frame's bottom row by default."""
+    return [seen(f, track, at=BEHIND_NEAR, stand_foot=foot) for f in frames]
+
+
+def near_serve_clip(
+    observations: Iterable[PlayerObservation],
+    extra_teams: Optional[dict[int, Optional[CourtSide]]] = None,
+    **kwargs: object,
+) -> Dataset:
+    """A clip whose ``NEAR_SERVER`` (and any track 13+) is the analysed near team's."""
+    observations = list(observations)
+    teams = {o.track_id: NEAR for o in observations}
+    teams.update(extra_teams or {})
+    return clip(observations, teams=teams, analysed=NEAR, **kwargs)
+
+
+def timestamps(dataset: Dataset) -> dict[int, float]:
+    return {frame.index: frame.timestamp for frame in dataset.frames}
+
+
+def with_settings(**changes: float) -> ServeDetector:
+    return ServeDetector(StubConfig({**SETTINGS, **changes}))
+
+
+def is_near_serve(result: ServeResult) -> bool:
+    return "the analysed team serves" in notes_of(result)
+
+
+def test_an_analysed_track_cut_off_by_the_bottom_edge_at_the_start_means_the_near_team_serves(
+    stage: ServeDetector,
+) -> None:
+    result = stage.detect(near_serve_clip(cut_off(range(LONG_RUN))))
+    assert result.is_resolved is False
+    assert result.serving_side is NEAR, "the analysed side, not the other one"
+    assert result.confidence == 0.0
+    assert result.contact_frame is None
+    assert result.server_track is None
+    assert result.jumps == ()
+
+
+def test_the_near_serve_note_names_the_track_its_frames_and_why_the_clip_is_out(
+    stage: ServeDetector,
+) -> None:
+    result = stage.detect(near_serve_clip(cut_off(range(LONG_RUN))))
+    (note,) = result.notes
+    assert note.startswith("the analysed team serves")
+    assert f"track {NEAR_SERVER} stands cut off by the frame's bottom edge" in note
+    assert f"frames 0-{LONG_RUN - 1}" in note
+    assert "only clips where the other team serves are analysed" in note
+
+
+def test_the_near_serve_check_comes_before_any_jump_is_looked_for(stage: ServeDetector) -> None:
+    """A far-side jump that would resolve on its own is not even listed."""
+    far = serve(rises(2, 2), track=SERVER)
+    assert stage.detect(clip(far)).is_resolved is True, "precondition"
+    result = stage.detect(near_serve_clip(cut_off(range(LONG_RUN)) + far, {SERVER: FAR}))
+    assert result.is_resolved is False
+    assert result.serving_side is NEAR
+    assert result.jumps == ()
+    assert is_near_serve(result)
+
+
+def test_a_near_team_standing_inside_the_frame_does_not_serve(stage: ServeDetector) -> None:
+    standing = cut_off(range(LONG_RUN), foot=STAND_FOOT)
+    far = serve(rises(2, 2), track=SERVER)
+    result = stage.detect(near_serve_clip(standing + far, {SERVER: FAR}))
+    assert result.is_resolved is True
+    assert result.serving_side is FAR
+    assert not is_near_serve(result)
+
+
+def test_a_box_ending_exactly_the_tolerance_above_the_bottom_row_is_cut_off(
+    stage: ServeDetector,
+) -> None:
+    """'within ``serve.frame_edge_tolerance_pixels`` of the bottom row', inclusive."""
+    edge = FRAME_HEIGHT - EDGE_TOLERANCE
+    assert is_near_serve(stage.detect(near_serve_clip(cut_off(range(LONG_RUN), foot=edge))))
+    above = math.nextafter(edge, 0.0)
+    assert not is_near_serve(stage.detect(near_serve_clip(cut_off(range(LONG_RUN), foot=above))))
+
+
+def test_the_edge_tolerance_is_read_from_config() -> None:
+    foot = FRAME_HEIGHT - 2 * EDGE_TOLERANCE
+    dataset = near_serve_clip(cut_off(range(LONG_RUN), foot=foot))
+    assert not is_near_serve(with_settings().detect(dataset))
+    wider = with_settings(**{CONFIG_KEY_EDGE_TOLERANCE: 2 * EDGE_TOLERANCE})
+    assert is_near_serve(wider.detect(dataset))
+
+
+def test_the_bottom_edge_is_the_clip_s_own_resolution(stage: ServeDetector) -> None:
+    """Feet on row 720 are mid-frame in a 1080-row clip."""
+    taller = 3 * FRAME_HEIGHT // 2
+    observations = cut_off(range(LONG_RUN))
+    assert not is_near_serve(
+        stage.detect(near_serve_clip(observations, frame_height=taller))
+    )
+    assert is_near_serve(
+        stage.detect(near_serve_clip(cut_off(range(LONG_RUN), foot=taller), frame_height=taller))
+    )
+
+
+def test_a_short_stay_at_the_bottom_edge_is_not_a_near_serve(stage: ServeDetector) -> None:
+    result = stage.detect(near_serve_clip(cut_off(range(SHORT_RUN))))
+    assert not is_near_serve(result)
+    assert result.serving_side is FAR
+
+
+def test_a_stay_lasting_exactly_the_minimum_is_a_near_serve() -> None:
+    """'for at least ``serve.min_near_server_seconds``', measured from the dataset's timestamps."""
+    dataset = near_serve_clip(cut_off(range(SHORT_RUN)))
+    times = timestamps(dataset)
+    lasted = times[SHORT_RUN - 1] - times[0]
+    assert is_near_serve(with_settings(**{CONFIG_KEY_MIN_NEAR_SERVER: lasted}).detect(dataset))
+    longer = math.nextafter(lasted, math.inf)
+    assert not is_near_serve(with_settings(**{CONFIG_KEY_MIN_NEAR_SERVER: longer}).detect(dataset))
+
+
+def test_a_run_starting_after_the_window_is_a_player_chasing_the_ball_not_a_server(
+    stage: ServeDetector,
+) -> None:
+    """On the corpus such runs start 6.7 s or later, after the serve."""
+    result = stage.detect(near_serve_clip(cut_off(range(LATE_START, LATE_START + LONG_RUN))))
+    assert not is_near_serve(result)
+    assert result.serving_side is FAR
+
+
+def test_a_run_starting_exactly_at_the_window_s_end_still_counts() -> None:
+    """'starting within ``serve.near_server_window_seconds``', inclusive."""
+    dataset = near_serve_clip(cut_off(range(LATE_START, LATE_START + LONG_RUN)))
+    times = timestamps(dataset)
+    start = times[LATE_START] - times[0]
+    assert is_near_serve(with_settings(**{CONFIG_KEY_NEAR_SERVER_WINDOW: start}).detect(dataset))
+    shorter = math.nextafter(start, 0.0)
+    assert not is_near_serve(
+        with_settings(**{CONFIG_KEY_NEAR_SERVER_WINDOW: shorter}).detect(dataset)
+    )
+
+
+def test_only_the_run_s_start_must_fall_in_the_window(stage: ServeDetector) -> None:
+    """A server waiting from the first frame until long after the window is still one."""
+    long_wait = range(LATE_START + LONG_RUN)
+    assert is_near_serve(stage.detect(near_serve_clip(cut_off(long_wait))))
+
+
+def test_the_window_is_measured_from_the_clip_s_first_frame_not_frame_zero(
+    stage: ServeDetector,
+) -> None:
+    """Rally clips start at frame 15 or so; a clip may start later still."""
+    first = LATE_START
+    frames = range(first, first + LONG_RUN)
+    result = stage.detect(near_serve_clip(cut_off(frames), frames=frames))
+    assert is_near_serve(result)
+    assert f"frames {first}-{first + LONG_RUN - 1}" in notes_of(result)
+
+
+def test_a_frame_the_track_was_not_seen_in_does_not_break_its_run(stage: ServeDetector) -> None:
+    """Two short sightings either side of a gap, together long enough."""
+    gap_end = LONG_RUN - SHORT_RUN
+    observations = cut_off(range(SHORT_RUN)) + cut_off(range(gap_end, LONG_RUN))
+    assert gap_end > SHORT_RUN, "precondition: frames between them with no sighting"
+    result = stage.detect(near_serve_clip(observations))
+    assert is_near_serve(result)
+    assert f"frames 0-{LONG_RUN - 1}" in notes_of(result)
+
+
+def test_an_observation_inside_the_frame_breaks_the_run(stage: ServeDetector) -> None:
+    """He stepped into the picture: two short stays, neither long enough."""
+    step_in = PART
+    observations = (
+        cut_off(range(step_in))
+        + cut_off([step_in], foot=STAND_FOOT)
+        + cut_off(range(step_in + 1, 2 * step_in + 1))
+    )
+    assert is_near_serve(stage.detect(near_serve_clip(cut_off(range(2 * step_in + 1))))), (
+        "precondition: unbroken, the same frames are long enough"
+    )
+    assert not is_near_serve(stage.detect(near_serve_clip(observations)))
+
+
+def test_a_short_stay_does_not_stop_the_search_for_a_long_one(stage: ServeDetector) -> None:
+    second = SHORT_RUN + 1
+    observations = (
+        cut_off(range(SHORT_RUN))
+        + cut_off([SHORT_RUN], foot=STAND_FOOT)
+        + cut_off(range(second, second + LONG_RUN))
+    )
+    result = stage.detect(near_serve_clip(observations))
+    assert is_near_serve(result)
+    assert f"frames {second}-{second + LONG_RUN - 1}" in notes_of(result)
+
+
+def test_a_run_is_one_track_s_not_pooled_across_tracks(stage: ServeDetector) -> None:
+    """Two players each briefly at the bottom edge, one after the other, are not a server."""
+    observations = cut_off(range(PART), track=NEAR_SERVER) + cut_off(
+        range(PART, 2 * PART), track=NEAR_SERVER + 1
+    )
+    assert is_near_serve(stage.detect(near_serve_clip(cut_off(range(2 * PART))))), (
+        "precondition: one track over the same frames is long enough"
+    )
+    assert not is_near_serve(stage.detect(near_serve_clip(observations)))
+
+
+def test_an_observation_in_a_frame_the_dataset_does_not_list_is_not_a_near_server(
+    stage: ServeDetector,
+) -> None:
+    listed = range(LONG_RUN, LONG_RUN + SHORT_RUN)
+    result = stage.detect(near_serve_clip(cut_off(range(LONG_RUN)), frames=listed))
+    assert not is_near_serve(result)
+
+
+def test_the_other_team_at_the_bottom_edge_is_not_the_analysed_team_serving(
+    stage: ServeDetector,
+) -> None:
+    result = stage.detect(clip(cut_off(range(LONG_RUN)), teams={NEAR_SERVER: FAR}))
+    assert not is_near_serve(result)
+    assert result.serving_side is FAR
+
+
+def test_a_track_with_no_team_at_the_bottom_edge_is_not_a_near_server(
+    stage: ServeDetector,
+) -> None:
+    """A ball retriever or a photographer FR-8 gave no team."""
+    result = stage.detect(clip(cut_off(range(LONG_RUN)), teams={NEAR_SERVER: None}))
+    assert not is_near_serve(result)
+
+
+def test_a_dataset_with_no_frames_reports_rather_than_raises(stage: ServeDetector) -> None:
+    result = stage.detect(near_serve_clip(cut_off(range(LONG_RUN)), frames=[]))
+    assert result.is_resolved is False
+    assert result.serving_side is FAR
+    assert "no FAR track jumps" in notes_of(result)
+
+
+def test_apply_serve_clears_the_contact_when_the_near_team_serves(stage: ServeDetector) -> None:
+    dataset = near_serve_clip(cut_off(range(LONG_RUN)), serve_contact=3)
+    result = stage.detect(dataset)
+    assert is_near_serve(result)
+    assert apply_serve(dataset, result).serve_contact is None
+
+
+def test_the_summary_of_a_near_serve_names_the_near_side(stage: ServeDetector) -> None:
+    summary = describe(stage.detect(near_serve_clip(cut_off(range(LONG_RUN)))))
+    assert summary["servingSide"] == NEAR.value
+    assert summary["isResolved"] is False
+    assert summary["contactFrame"] is None
+    assert summary["jumps"] == []
+
+
+# -- 4d. When no jump is found: the ball --------------------------------------
+
+# Image rows of the ball, stated against a standing server's box top
+# (``STAND_FOOT - HEIGHT``) in his own box heights, so the height above his head
+# is exact. A row is smaller higher in the frame.
+BOX_TOP = STAND_FOOT - HEIGHT
+# Frames of the window up to the apex, rounded down so a server seen this many
+# frames before the apex is inside it.
+BALL_WINDOW_FRAMES = int(BALL_SERVER_WINDOW * FPS)
+# The ball's highest point in the ordinary case, and the frame it is reached.
+APEX_FRAME = 2 * BALL_WINDOW_FRAMES
+
+
+def above_head(box_heights: float, top: float = BOX_TOP, height: float = HEIGHT) -> float:
+    """The image row ``box_heights`` of a box's height above its top."""
+    return top - box_heights * height
+
+
+def with_ball(dataset: Dataset, rows: dict[int, float]) -> Dataset:
+    """The dataset with the ball placed at these rows, in these frames only."""
+    frames = [
+        dataclasses.replace(frame, ball_position=Point(x=640.0, y=rows[frame.index]))
+        if frame.index in rows
+        else frame
+        for frame in dataset.frames
+    ]
+    return dataclasses.replace(dataset, frames=frames)
+
+
+def arc(
+    apex_frame: int = APEX_FRAME,
+    apex: float = above_head(2 * MIN_BALL_ABOVE_HEAD),
+    drop: float = 2 * MIN_BALL_DROP,
+    up: int = 3,
+    down: int = 3,
+) -> dict[int, float]:
+    """A ball rising for ``up`` frames to ``apex`` and falling ``drop`` pixels over ``down``."""
+    rows = {apex_frame - up + i: apex + (up - i) * MIN_BALL_DROP / 4 for i in range(up)}
+    rows[apex_frame] = apex
+    rows.update({apex_frame + i: apex + drop * i / down for i in range(1, down + 1)})
+    return rows
+
+
+def waiting(
+    frames: Iterable[int],
+    track: int = SERVER,
+    at: Point = BEHIND_FAR,
+    **scale: float,
+) -> list[PlayerObservation]:
+    """A player standing still, not jumping, in these frames."""
+    return [seen(f, track, at=at, **scale) for f in frames]
+
+
+def ball_clip(
+    observations: Iterable[PlayerObservation],
+    rows: dict[int, float],
+    teams: Optional[dict[int, Optional[CourtSide]]] = None,
+    **kwargs: object,
+) -> Dataset:
+    """A far-serving clip with no jump in it unless one is given, and this ball."""
+    observations = list(observations)
+    last = max([*rows, *(o.frame_index for o in observations)], default=0)
+    kwargs.setdefault("frames", range(last + 1))
+    return with_ball(clip(observations, teams=teams, **kwargs), rows)
+
+
+def whole_clip() -> range:
+    """A server standing behind the far baseline from the first frame past the fall."""
+    return range(APEX_FRAME + 2 * BALL_WINDOW_FRAMES)
+
+
+def from_ball(result: ServeResult) -> bool:
+    return "from the ball" in notes_of(result)
+
+
+def test_with_no_jump_the_serve_is_read_off_the_ball_s_highest_point(
+    stage: ServeDetector,
+) -> None:
+    result = stage.detect(ball_clip(waiting(whole_clip()), arc()))
+    assert result.is_resolved is True
+    assert result.serving_side is FAR
+    assert result.contact_frame == APEX_FRAME
+    assert result.server_track == SERVER
+    assert result.jumps == ()
+    assert from_ball(result)
+
+
+def test_the_ball_note_names_the_frame_the_fall_the_height_and_the_track(
+    stage: ServeDetector,
+) -> None:
+    drop = 1.5 * MIN_BALL_DROP
+    above = 3 * MIN_BALL_ABOVE_HEAD
+    rows = arc(apex=above_head(above), drop=drop)
+    result = stage.detect(ball_clip(waiting(whole_clip()), rows))
+    first = result.notes[0]
+    assert first.startswith(f"from the ball: highest at frame {APEX_FRAME}")
+    assert f"falling {drop:.0f} px" in first
+    assert f"{above:.2f} box heights above the head of track {SERVER}" in first
+    assert "no FAR track jumps" in first, "and why the jump was not used"
+
+
+def test_with_no_ball_and_no_jump_the_note_says_neither_was_found(
+    stage: ServeDetector,
+) -> None:
+    result = stage.detect(ball_clip(waiting(whole_clip()), {}))
+    assert result.is_resolved is False
+    assert result.confidence == 0.0
+    assert result.contact_frame is None
+    assert result.server_track is None
+    note = notes_of(result)
+    assert "no FAR track jumps" in note
+    assert f"no ball rises above the head of a player behind it and falls {MIN_BALL_DROP:g} px" in note
+    assert "a standing serve whose ball was not seen" in note
+
+
+def test_a_ball_with_nobody_behind_the_baseline_is_not_a_serve(stage: ServeDetector) -> None:
+    result = stage.detect(ball_clip([], arc()))
+    assert result.is_resolved is False
+    assert "no ball rises above the head" in notes_of(result)
+
+
+def test_a_jump_serve_wins_over_the_ball(stage: ServeDetector) -> None:
+    observations = serve(rises(2, 2))
+    late = len(observations) + 2 * BALL_WINDOW_FRAMES
+    rows = arc(apex_frame=late)
+    observations += waiting(range(len(observations), late + 1))
+    result = stage.detect(ball_clip(observations, rows))
+    assert stage.detect(ball_clip(waiting(range(late + 1)), rows)).contact_frame == late, (
+        "precondition: the ball alone would resolve at its own frame"
+    )
+    assert result.contact_frame == first_airborne()
+    assert not from_ball(result)
+
+
+def test_a_routine_jump_alone_falls_back_on_the_ball_and_is_still_listed(
+    stage: ServeDetector,
+) -> None:
+    routine = serve(rises(3, 3), at=ROUTINE_FAR)
+    rows = arc(apex_frame=len(routine) + APEX_FRAME)
+    observations = routine + waiting(range(len(routine), len(routine) + APEX_FRAME + 1))
+    result = stage.detect(ball_clip(observations, rows))
+    assert result.is_resolved is True
+    assert result.contact_frame == len(routine) + APEX_FRAME
+    assert len(result.jumps) == 1
+    assert "the server's routine rather than a serve" in notes_of(result)
+
+
+def test_the_near_serve_check_runs_before_the_ball_is_read(stage: ServeDetector) -> None:
+    far = waiting(whole_clip(), track=SERVER)
+    rows = arc()
+    assert stage.detect(ball_clip(far, rows)).is_resolved is True, "precondition"
+    near_server = cut_off(range(LONG_RUN))
+    result = stage.detect(
+        ball_clip(near_server + far, rows, teams={NEAR_SERVER: NEAR, SERVER: FAR})
+    )
+    assert is_near_serve(result)
+    assert result.contact_frame is None
+    assert result.serving_side is NEAR
+
+
+# Flights
+
+
+def test_positions_up_to_the_gap_key_apart_are_one_flight() -> None:
+    """Two positions only, the second a full drop below the first."""
+    later = APEX_FRAME + 4
+    rows = {APEX_FRAME: above_head(2 * MIN_BALL_ABOVE_HEAD)}
+    rows[later] = rows[APEX_FRAME] + MIN_BALL_DROP
+    dataset = ball_clip(waiting(whole_clip()), rows)
+    gap = timestamps(dataset)[later] - timestamps(dataset)[APEX_FRAME]
+    joined = with_settings(**{CONFIG_KEY_MAX_BALL_GAP: gap}).detect(dataset)
+    assert joined.contact_frame == APEX_FRAME
+    split = with_settings(**{CONFIG_KEY_MAX_BALL_GAP: math.nextafter(gap, 0.0)}).detect(dataset)
+    assert split.is_resolved is False, "two one-position flights: nothing falls"
+
+
+def test_a_new_flight_starts_its_own_highest_point_even_below_the_last(
+    stage: ServeDetector,
+) -> None:
+    """An earlier flight's apex is not carried into the next, which is lower.
+
+    The server stands under both, so an apex carried over would be accepted
+    the moment the second flight's first position sits a drop below it.
+    """
+    gap_frames = int(2 * MAX_BALL_GAP * FPS)
+    early = BALL_WINDOW_FRAMES
+    rows = {early: above_head(4 * MIN_BALL_ABOVE_HEAD)}
+    start = early + gap_frames
+    rows.update(arc(apex_frame=start, up=0))
+    assert rows[start] - rows[early] >= MIN_BALL_DROP, "precondition: a drop if joined"
+    result = stage.detect(ball_clip(waiting(whole_clip()), rows))
+    assert result.contact_frame == start
+
+
+def test_the_apex_is_the_highest_point_not_the_first_or_the_last(stage: ServeDetector) -> None:
+    rows = arc()
+    assert min(rows, key=rows.__getitem__) == APEX_FRAME
+    assert min(rows) != APEX_FRAME and max(rows) != APEX_FRAME
+    assert stage.detect(ball_clip(waiting(whole_clip()), rows)).contact_frame == APEX_FRAME
+
+
+def test_on_a_tie_the_apex_is_the_later_frame(stage: ServeDetector) -> None:
+    rows = arc()
+    rows = {**{f if f <= APEX_FRAME else f + 1: y for f, y in rows.items()}, APEX_FRAME + 1: rows[APEX_FRAME]}
+    assert rows[APEX_FRAME] == rows[APEX_FRAME + 1]
+    result = stage.detect(ball_clip(waiting(whole_clip()), rows))
+    assert result.contact_frame == APEX_FRAME + 1
+
+
+def test_a_fall_of_exactly_the_drop_key_makes_a_candidate(stage: ServeDetector) -> None:
+    exact = stage.detect(ball_clip(waiting(whole_clip()), arc(drop=MIN_BALL_DROP)))
+    assert exact.contact_frame == APEX_FRAME
+    short = stage.detect(
+        ball_clip(waiting(whole_clip()), arc(drop=math.nextafter(MIN_BALL_DROP, 0.0)))
+    )
+    assert short.is_resolved is False
+
+
+def test_the_drop_key_is_read_from_config() -> None:
+    dataset = ball_clip(waiting(whole_clip()), arc(drop=MIN_BALL_DROP))
+    assert with_settings().detect(dataset).is_resolved is True
+    deeper = with_settings(**{CONFIG_KEY_MIN_BALL_DROP: 2 * MIN_BALL_DROP})
+    assert deeper.detect(dataset).is_resolved is False
+
+
+# The server gate
+
+
+def test_a_server_seen_exactly_the_window_before_the_apex_counts() -> None:
+    seen_at = APEX_FRAME - BALL_WINDOW_FRAMES
+    dataset = ball_clip(waiting([seen_at]), arc())
+    before = timestamps(dataset)[APEX_FRAME] - timestamps(dataset)[seen_at]
+    assert with_settings(**{CONFIG_KEY_BALL_SERVER_WINDOW: before}).detect(dataset).is_resolved
+    shorter = with_settings(**{CONFIG_KEY_BALL_SERVER_WINDOW: math.nextafter(before, 0.0)})
+    assert shorter.detect(dataset).is_resolved is False
+
+
+def test_a_server_seen_only_before_the_window_does_not_count(stage: ServeDetector) -> None:
+    result = stage.detect(ball_clip(waiting(range(APEX_FRAME - 2 * BALL_WINDOW_FRAMES, APEX_FRAME - BALL_WINDOW_FRAMES - 1)), arc()))
+    assert result.is_resolved is False
+
+
+def test_a_server_seen_only_after_the_apex_does_not_count(stage: ServeDetector) -> None:
+    after = stage.detect(ball_clip(waiting(range(APEX_FRAME + 1, APEX_FRAME + 4)), arc()))
+    assert after.is_resolved is False
+    at = stage.detect(ball_clip(waiting([APEX_FRAME]), arc()))
+    assert at.contact_frame == APEX_FRAME, "the apex's own frame is in the window"
+
+
+def test_a_player_inside_the_court_is_not_a_server(stage: ServeDetector) -> None:
+    result = stage.detect(ball_clip(waiting(whole_clip(), at=INSIDE_FAR), arc()))
+    assert result.is_resolved is False
+
+
+def test_a_player_behind_the_receiving_baseline_is_not_a_server(stage: ServeDetector) -> None:
+    result = stage.detect(
+        ball_clip(waiting(whole_clip(), at=BEHIND_NEAR), arc(), teams={SERVER: NEAR})
+    )
+    assert result.is_resolved is False
+
+
+def test_behind_the_serving_baseline_is_asked_of_the_court_model(stage: ServeDetector) -> None:
+    longer = CourtModel(half_length=COURT.half_length + 3.0)
+    dataset = ball_clip(waiting(whole_clip()), arc())
+    assert stage.detect(dataset).is_resolved is True
+    assert ServeDetector(StubConfig(SETTINGS), longer).detect(dataset).is_resolved is False
+
+
+def test_an_observation_in_a_frame_the_dataset_does_not_list_is_not_a_server(
+    stage: ServeDetector,
+) -> None:
+    """He is seen only in the two frames before the apex, and they are not listed."""
+    rows = arc()
+    hidden = {APEX_FRAME - 2, APEX_FRAME - 1}
+    observations = waiting(sorted(hidden))
+    assert stage.detect(ball_clip(observations, rows)).is_resolved is True, (
+        "precondition: with every frame listed he is the server"
+    )
+    listed = [f for f in range(max(rows) + 1) if f not in hidden]
+    shown = {f: y for f, y in rows.items() if f not in hidden}
+    assert stage.detect(ball_clip(observations, shown, frames=listed)).is_resolved is False
+
+
+def test_a_ball_exactly_the_key_above_the_head_is_above_it(stage: ServeDetector) -> None:
+    exact = stage.detect(ball_clip(waiting(whole_clip()), arc(apex=above_head(MIN_BALL_ABOVE_HEAD))))
+    assert exact.contact_frame == APEX_FRAME
+    lower = math.nextafter(above_head(MIN_BALL_ABOVE_HEAD), math.inf)
+    assert stage.detect(ball_clip(waiting(whole_clip()), arc(apex=lower))).is_resolved is False
+
+
+def test_a_ball_held_at_chest_height_is_not_a_serve(stage: ServeDetector) -> None:
+    """Below the box top, by more than the key: only the sign rejects it."""
+    rows = arc(apex=BOX_TOP + 3 * MIN_BALL_ABOVE_HEAD * HEIGHT / 2)
+    assert stage.detect(ball_clip(waiting(whole_clip()), rows)).is_resolved is False
+
+
+def test_the_height_key_is_read_from_config() -> None:
+    dataset = ball_clip(waiting(whole_clip()), arc(apex=above_head(MIN_BALL_ABOVE_HEAD)))
+    assert with_settings().detect(dataset).is_resolved is True
+    higher = with_settings(**{CONFIG_KEY_MIN_BALL_ABOVE_HEAD: 2 * MIN_BALL_ABOVE_HEAD})
+    assert higher.detect(dataset).is_resolved is False
+
+
+def test_the_height_above_the_head_is_in_box_heights_not_pixels(stage: ServeDetector) -> None:
+    """The same pixels above a small box clear the key, above a large one do not."""
+    pixels = 2 * MIN_BALL_ABOVE_HEAD * HEIGHT
+    small = HEIGHT / 2
+    large = HEIGHT * 4
+    small_top = STAND_FOOT - small
+    large_foot = STAND_FOOT * 4
+    large_top = large_foot - large
+    assert pixels / small > MIN_BALL_ABOVE_HEAD > pixels / large
+    small_result = stage.detect(
+        ball_clip(waiting(whole_clip(), height=small), arc(apex=small_top - pixels))
+    )
+    large_result = stage.detect(
+        ball_clip(
+            waiting(whole_clip(), height=large, stand_foot=large_foot),
+            arc(apex=large_top - pixels),
+        )
+    )
+    assert small_result.is_resolved is True
+    assert large_result.is_resolved is False
+
+
+# Which candidate, and whose
+
+
+def test_a_rejected_candidate_restarts_the_highest_point_from_where_the_ball_is(
+    stage: ServeDetector,
+) -> None:
+    """The toss is rejected with no server under it; the ball's next peak, lower, is not.
+
+    Were the first highest point kept, the second peak would never be the
+    highest so far, and the second fall would be measured from the first.
+    """
+    first_peak = above_head(4 * MIN_BALL_ABOVE_HEAD)
+    second_peak = first_peak + MIN_BALL_DROP / 2
+    first = BALL_WINDOW_FRAMES
+    rows = {first - 1: first_peak + 1.0, first: first_peak, first + 1: first_peak + MIN_BALL_DROP}
+    # Back up, one frame at a time, to the second peak, then a full fall.
+    second = APEX_FRAME
+    climb = second - (first + 1)
+    for i in range(1, climb + 1):
+        rows[first + 1 + i] = first_peak + MIN_BALL_DROP - (MIN_BALL_DROP / 2) * i / climb
+    assert rows[second] == second_peak
+    rows[second + 1] = second_peak + MIN_BALL_DROP
+    # The server arrives after the first peak's window and before the second.
+    observations = waiting(range(first + 1, second + 2))
+    result = stage.detect(ball_clip(observations, rows))
+    assert result.contact_frame == second
+
+
+def test_the_first_accepted_candidate_is_the_contact(stage: ServeDetector) -> None:
+    """The serve comes first; a later high ball over the server is the rally."""
+    later = APEX_FRAME + 4 * BALL_WINDOW_FRAMES
+    rows = {**arc(), **arc(apex_frame=later)}
+    result = stage.detect(ball_clip(waiting(range(later + 4)), rows))
+    assert result.contact_frame == APEX_FRAME
+
+
+def test_the_server_is_the_track_the_ball_is_highest_above(stage: ServeDetector) -> None:
+    """Three players behind the baseline; the middle one stands lowest in the frame."""
+    lowest = 8
+    observations = (
+        waiting(whole_clip(), track=3)
+        + waiting(whole_clip(), track=lowest, stand_foot=STAND_FOOT + HEIGHT / 2)
+        + waiting(whole_clip(), track=9)
+    )
+    above = 2 * MIN_BALL_ABOVE_HEAD
+    result = stage.detect(ball_clip(observations, arc(apex=above_head(above))))
+    assert result.server_track == lowest
+    assert f"{above + 0.5:.2f} box heights above the head of track {lowest}" in notes_of(result)
+
+
+# Confidence
+
+
+def ball_confidence(drop_part: float, above_part: float) -> float:
+    rows = arc(
+        apex=above_head((1.0 + above_part) * MIN_BALL_ABOVE_HEAD),
+        drop=(1.0 + drop_part) * MIN_BALL_DROP,
+    )
+    return ServeDetector(StubConfig(SETTINGS)).detect(ball_clip(waiting(whole_clip()), rows)).confidence
+
+
+@pytest.mark.parametrize(("drop_part", "above_part"), ((0.25, 0.5), (0.5, 0.25)))
+def test_ball_confidence_is_the_smaller_of_its_two_parts_not_their_average(
+    drop_part: float, above_part: float
+) -> None:
+    assert ball_confidence(drop_part, above_part) == pytest.approx(min(drop_part, above_part))
+
+
+def test_ball_confidence_is_capped_at_one() -> None:
+    assert ball_confidence(3.0, 3.0) == 1.0
+
+
+def test_a_ball_exactly_at_both_keys_resolves_with_no_confidence() -> None:
+    assert ball_confidence(0.0, 0.0) == 0.0
+
+
+def test_the_drop_is_the_whole_fall_not_the_fall_when_the_key_was_crossed(
+    stage: ServeDetector,
+) -> None:
+    """Measured at the crossing it would sit at the key, and score zero, by construction."""
+    rows = arc(drop=1.5 * MIN_BALL_DROP, down=6)
+    result = stage.detect(ball_clip(waiting(whole_clip()), rows))
+    assert result.confidence == pytest.approx(0.5)
+    assert f"falling {1.5 * MIN_BALL_DROP:.0f} px" in notes_of(result)
+
+
+def test_the_drop_runs_to_the_lowest_point_even_if_the_ball_rises_again(
+    stage: ServeDetector,
+) -> None:
+    rows = arc(drop=1.5 * MIN_BALL_DROP)
+    end = max(rows)
+    rows[end + 1] = rows[end] - MIN_BALL_DROP / 4
+    result = stage.detect(ball_clip(waiting(whole_clip()), rows))
+    assert result.confidence == pytest.approx(0.5)
+
+
+def test_the_drop_stops_at_the_end_of_the_apex_s_flight(stage: ServeDetector) -> None:
+    """A later flight lower in the frame is another ball, not more of this fall."""
+    rows = arc(drop=1.25 * MIN_BALL_DROP)
+    end = max(rows)
+    gap_frames = int(2 * MAX_BALL_GAP * FPS)
+    rows[end + gap_frames] = rows[end] + 4 * MIN_BALL_DROP
+    result = stage.detect(ball_clip(waiting(whole_clip()), rows))
+    assert result.contact_frame == APEX_FRAME
+    assert result.confidence == pytest.approx(0.25)
+
+
+def test_the_drop_is_measured_after_the_apex_not_from_where_the_flight_began(
+    stage: ServeDetector,
+) -> None:
+    """A ball tossed from low in the frame has been lower than it falls back to."""
+    rows = arc(drop=1.25 * MIN_BALL_DROP)
+    first = min(rows)
+    rows[first - 1] = rows[first] + 4 * MIN_BALL_DROP
+    result = stage.detect(ball_clip(waiting(whole_clip()), rows))
+    assert result.contact_frame == APEX_FRAME
+    assert result.confidence == pytest.approx(0.25)
+
+
+def test_apply_serve_writes_a_contact_found_from_the_ball(stage: ServeDetector) -> None:
+    dataset = ball_clip(waiting(whole_clip()), arc())
+    assert apply_serve(dataset, stage.detect(dataset)).serve_contact == APEX_FRAME
+
+
 # -- 5. What the stage says it does not do ------------------------------------
 
 
@@ -1004,3 +1755,19 @@ def test_the_cli_writes_a_current_version_file_from_a_previous_version_one(
     raw = json.loads(written.read_text(encoding="utf-8"))
     assert raw["schemaVersion"] == SCHEMA_VERSION
     assert raw["serveContact"] is not None
+
+
+def test_the_cli_exits_two_when_the_analysed_team_serves(
+    tmp_path: Path, config_file: Path, capsys
+) -> None:
+    source = write_dataset(
+        clip(cut_off(range(LONG_RUN)), teams={NEAR_SERVER: NEAR}, serve_contact=3),
+        tmp_path / "in.json",
+    )
+    written = tmp_path / "served.json"
+    code = main([str(source), "--config", str(config_file), "--write", str(written)])
+    assert code == EXIT_UNRESOLVED
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["servingSide"] == NEAR.value
+    assert "the analysed team serves" in " ".join(printed["notes"])
+    assert read_dataset(written).serve_contact is None

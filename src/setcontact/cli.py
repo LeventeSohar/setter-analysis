@@ -42,6 +42,8 @@ def describe(result: SetContactResult) -> dict[str, Any]:
         "setContact": result.set_contact,
         "setterTouched": result.setter_touched,
         "setterTrack": result.setter_track,
+        "otherFrame": result.other_frame,
+        "otherTrack": result.other_track,
         "reversals": [
             {
                 "frame": reversal.frame_index,

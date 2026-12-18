@@ -6,6 +6,7 @@ These run with no video, no model weights and no other pipeline stage
  
 from __future__ import annotations
  
+import dataclasses
 import json
 import re
 from pathlib import Path
@@ -29,6 +30,8 @@ from src.dataset.schema import (
     CourtSide,
     Dataset,
     Frame,
+    KEYPOINT_NAMES,
+    Keypoint,
     Player,
     PlayerObservation,
     PlayerRole,
@@ -435,11 +438,9 @@ def test_describe_reports_the_serve_contact() -> None:
 # null) and Dataset.setter_touched (JSON setterTouched, true, false or null).
 # Backward compatible, so 0.2.0 and 0.3.0 must still read, with both absent.
 
-CURRENT_VERSION = "0.4.0"
-"""Named, not read from SCHEMA_VERSION: the test is that the bump happened."""
-
-READ_VERSIONS = ("0.2.0", "0.3.0", "0.4.0")
-"""Every version 0.4.0 claims to read."""
+SET_VERSION = "0.4.0"
+"""The version that added the set fields. Superseded as the written version by
+0.5.0 (below), and still read."""
 
 OLDER_VERSIONS = ("0.2.0", "0.3.0")
 
@@ -450,23 +451,16 @@ def as_older_version(dataset: Dataset, version: str) -> dict:
     payload["schemaVersion"] = version
     del payload["setContact"]
     del payload["setterTouched"]
+    for key in ATTACK_KEYS:
+        del payload[key]
     if version == PREVIOUS_VERSION:
         del payload["serveContact"]
     return payload
 
 
-def test_the_current_schema_version_is_0_4_0() -> None:
-    assert SCHEMA_VERSION == CURRENT_VERSION
-
-
-def test_exactly_the_three_read_versions_are_supported() -> None:
-    assert SUPPORTED_SCHEMA_VERSIONS == frozenset(READ_VERSIONS)
-
-
-def test_the_version_error_lists_all_three_supported_versions() -> None:
-    message = str(UnsupportedSchemaVersionError("9.9.9"))
-    for version in READ_VERSIONS:
-        assert version in message
+def test_the_set_version_is_still_read_but_no_longer_written() -> None:
+    assert SET_VERSION in SUPPORTED_SCHEMA_VERSIONS
+    assert SCHEMA_VERSION != SET_VERSION
 
 
 @pytest.mark.parametrize("version", OLDER_VERSIONS)
@@ -481,7 +475,7 @@ def test_an_older_file_reads_with_no_set_contact_and_no_verdict(
 
 
 @pytest.mark.parametrize("version", OLDER_VERSIONS)
-def test_an_older_file_written_back_is_a_0_4_0_file_with_both_keys(
+def test_an_older_file_written_back_is_a_current_file_with_both_set_keys(
     tmp_path: Path, version: str
 ) -> None:
     path = write_payload(tmp_path / "old.json", as_older_version(build_dataset(), version))
@@ -585,3 +579,359 @@ def test_describe_reports_false_as_false() -> None:
     dataset = build_dataset()
     dataset.setter_touched = False
     assert describe(dataset)["setterTouched"] is False
+
+
+# -- schema 0.5.0 -------------------------------------------------------------
+# Three optional additions, all FR-31's: Dataset.attack_contact (attackContact,
+# a frame index or null), Dataset.attack_track (attackTrack, a track id or
+# null) and Dataset.attack_zone (attackZone, a plain string or null; a value
+# that is not a string is malformed). Backward compatible: 0.2.0, 0.3.0 and
+# 0.4.0 still read, with all three absent. Superseded as the written version by
+# 0.6.0 (below), and still read.
+
+ATTACK_VERSION = "0.5.0"
+"""The version that added the attack fields."""
+
+ATTACK_KEYS = ("attackContact", "attackTrack", "attackZone")
+"""The JSON keys 0.5.0 added."""
+
+PRE_ATTACK_VERSIONS = ("0.2.0", "0.3.0", "0.4.0")
+
+
+def as_pre_attack_version(dataset: Dataset, version: str) -> dict:
+    """The dataset as a writer of ``version`` put it on disk: no attack keys."""
+    if version == SET_VERSION:
+        payload = dataset.to_dict()
+        payload["schemaVersion"] = version
+        for key in ATTACK_KEYS:
+            del payload[key]
+        return payload
+    return as_older_version(dataset, version)
+
+
+def attacked(contact=1, track=3, zone="LEFT") -> Dataset:
+    dataset = build_dataset()
+    dataset.attack_contact = contact
+    dataset.attack_track = track
+    dataset.attack_zone = zone
+    return dataset
+
+
+def test_the_attack_version_is_still_read_but_no_longer_written() -> None:
+    assert ATTACK_VERSION in SUPPORTED_SCHEMA_VERSIONS
+    assert SCHEMA_VERSION != ATTACK_VERSION
+
+
+@pytest.mark.parametrize("version", PRE_ATTACK_VERSIONS)
+def test_a_pre_attack_file_reads_with_no_attack_and_keeps_its_version(
+    tmp_path: Path, version: str
+) -> None:
+    path = write_payload(tmp_path / "old.json", as_pre_attack_version(build_dataset(), version))
+    restored = read_dataset(path)
+    assert restored.attack_contact is None
+    assert restored.attack_track is None
+    assert restored.attack_zone is None
+    assert restored.schema_version == version
+
+
+def test_a_0_4_0_file_keeps_its_set_fields_when_read(tmp_path: Path) -> None:
+    dataset = build_dataset()
+    dataset.set_contact = 1
+    dataset.setter_touched = True
+    restored = read_dataset(
+        write_payload(tmp_path / "old.json", as_pre_attack_version(dataset, SET_VERSION))
+    )
+    assert restored.set_contact == 1
+    assert restored.setter_touched is True
+
+
+@pytest.mark.parametrize("version", PRE_ATTACK_VERSIONS)
+def test_a_pre_attack_file_written_back_is_current_with_the_three_attack_keys_null(
+    tmp_path: Path, version: str
+) -> None:
+    path = write_payload(tmp_path / "old.json", as_pre_attack_version(build_dataset(), version))
+    raw = json.loads(
+        write_dataset(read_dataset(path), tmp_path / "new.json").read_text(encoding="utf-8")
+    )
+    assert raw["schemaVersion"] == CURRENT_VERSION
+    for key in ATTACK_KEYS:
+        assert key in raw and raw[key] is None
+
+
+@pytest.mark.parametrize("slot", range(1, 7))
+def test_a_committed_fixture_file_reads_as_0_4_0_without_the_attack_keys(
+    tmp_path: Path, slot: int
+) -> None:
+    source = FIXTURE_DATA / f"serve_receive_5_1_setter_slot_{slot}.json"
+    payload = json.loads(source.read_text(encoding="utf-8"))
+    payload["schemaVersion"] = SET_VERSION
+    for key in ATTACK_KEYS:
+        payload.pop(key, None)
+    restored = read_dataset(write_payload(tmp_path / "old.json", payload))
+    assert restored.attack_zone is None
+    assert restored.observations
+
+
+def test_a_new_dataset_has_no_attack_until_the_stage_runs() -> None:
+    dataset = build_dataset()
+    assert dataset.attack_contact is None
+    assert dataset.attack_track is None
+    assert dataset.attack_zone is None
+
+
+@pytest.mark.parametrize("zone", ["LEFT", "MIDDLE", "RIGHT"])
+def test_the_attack_survives_the_round_trip(tmp_path: Path, zone: str) -> None:
+    dataset = attacked(zone=zone)
+    restored = read_dataset(write_dataset(dataset, tmp_path / "clip.json"))
+    assert restored.attack_contact == 1
+    assert restored.attack_track == 3
+    assert restored.attack_zone == zone
+    assert restored == dataset
+
+
+def test_the_attack_fields_are_written_in_camel_case(tmp_path: Path) -> None:
+    raw = json.loads(
+        write_dataset(attacked(contact=1, track=3, zone="RIGHT"), tmp_path / "clip.json")
+        .read_text(encoding="utf-8")
+    )
+    assert raw["attackContact"] == 1
+    assert raw["attackTrack"] == 3
+    assert raw["attackZone"] == "RIGHT"
+    for snake in ("attack_contact", "attack_track", "attack_zone"):
+        assert snake not in raw
+
+
+def test_unset_attack_fields_are_written_as_null_not_left_out(tmp_path: Path) -> None:
+    raw = json.loads(
+        write_dataset(build_dataset(), tmp_path / "clip.json").read_text(encoding="utf-8")
+    )
+    for key in ATTACK_KEYS:
+        assert key in raw and raw[key] is None
+
+
+@pytest.mark.parametrize("bad", [1, 0, True, 1.5, ["LEFT"], {"zone": "LEFT"}], ids=repr)
+def test_an_attack_zone_that_is_not_a_json_string_is_malformed(
+    tmp_path: Path, bad: object
+) -> None:
+    payload = attacked().to_dict()
+    payload["attackZone"] = bad
+    path = write_payload(tmp_path / "clip.json", payload)
+    with pytest.raises(MalformedDatasetError, match="attackZone must be a string or null"):
+        read_dataset(path)
+
+
+def test_the_malformed_attack_zone_message_names_the_value(tmp_path: Path) -> None:
+    payload = attacked().to_dict()
+    payload["attackZone"] = 7
+    path = write_payload(tmp_path / "clip.json", payload)
+    with pytest.raises(MalformedDatasetError, match=r"got 7\b"):
+        read_dataset(path)
+
+
+def test_describe_reports_the_attack_contact_and_zone() -> None:
+    summary = describe(build_dataset())
+    assert summary["attackContact"] is None
+    assert summary["attackZone"] is None
+    summary = describe(attacked(contact=1, zone="MIDDLE"))
+    assert summary["attackContact"] == 1
+    assert summary["attackZone"] == "MIDDLE"
+
+
+# -- schema 0.6.0 -------------------------------------------------------------
+# One optional addition, FR-32's: PlayerObservation.keypoints, 17 Keypoint
+# records in image pixels in the order of KEYPOINT_NAMES, or None. Written only
+# when set (no null on every observation), and a list of any other length is
+# malformed. Backward compatible: 0.2.0 to 0.5.0 still read, with no keypoints.
+
+CURRENT_VERSION = "0.6.0"
+"""Named, not read from SCHEMA_VERSION: the test is that the bump happened."""
+
+READ_VERSIONS = ("0.2.0", "0.3.0", "0.4.0", "0.5.0", "0.6.0")
+"""Every version 0.6.0 claims to read."""
+
+COCO_KEYPOINT_ORDER = (
+    "nose", "left_eye", "right_eye", "left_ear", "right_ear",
+    "left_shoulder", "right_shoulder", "left_elbow", "right_elbow",
+    "left_wrist", "right_wrist", "left_hip", "right_hip",
+    "left_knee", "right_knee", "left_ankle", "right_ankle",
+)
+"""The COCO person-keypoint order, from the COCO dataset's own category record
+(``person_keypoints_*.json``), which YOLO pose models emit. Stated here from
+the outside, not imported: the claim is that the schema uses this order."""
+
+
+def body(offset: float = 0.0) -> tuple[Keypoint, ...]:
+    """Seventeen distinct keypoints, so an order change or a dropped point shows."""
+    return tuple(
+        Keypoint(x=100.0 + number + offset, y=200.0 + 2 * number, confidence=0.5 + number / 100)
+        for number in range(len(COCO_KEYPOINT_ORDER))
+    )
+
+
+def posed() -> Dataset:
+    """The test dataset with keypoints on track 3's frame-0 observation only."""
+    dataset = build_dataset()
+    first = dataset.observations[0]
+    dataset.observations[0] = PlayerObservation(
+        frame_index=first.frame_index,
+        track_id=first.track_id,
+        bounding_box=first.bounding_box,
+        court_position=first.court_position,
+        keypoints=body(),
+    )
+    return dataset
+
+
+def test_the_current_schema_version_is_0_6_0() -> None:
+    assert SCHEMA_VERSION == CURRENT_VERSION
+
+
+def test_exactly_the_five_read_versions_are_supported() -> None:
+    assert SUPPORTED_SCHEMA_VERSIONS == frozenset(READ_VERSIONS)
+
+
+def test_the_version_error_lists_all_five_supported_versions() -> None:
+    message = str(UnsupportedSchemaVersionError("9.9.9"))
+    for version in READ_VERSIONS:
+        assert version in message
+
+
+def test_the_keypoint_names_are_coco_s_seventeen_in_coco_s_order() -> None:
+    assert KEYPOINT_NAMES == COCO_KEYPOINT_ORDER
+
+
+def test_the_package_exports_the_keypoint_vocabulary() -> None:
+    import src.dataset as package
+
+    assert package.Keypoint is Keypoint
+    assert package.KEYPOINT_NAMES is KEYPOINT_NAMES
+    assert {"Keypoint", "KEYPOINT_NAMES"} <= set(package.__all__)
+
+
+def test_a_keypoint_is_a_value_and_cannot_be_changed() -> None:
+    point = Keypoint(x=1.0, y=2.0, confidence=0.3)
+    assert point == Keypoint(x=1.0, y=2.0, confidence=0.3)
+    with pytest.raises(AttributeError):
+        point.x = 5.0  # type: ignore[misc]
+
+
+def test_an_observation_has_no_keypoints_until_the_stage_runs() -> None:
+    assert all(observation.keypoints is None for observation in build_dataset().observations)
+
+
+def test_keypoints_survive_the_round_trip_in_order(tmp_path: Path) -> None:
+    dataset = posed()
+    restored = read_dataset(write_dataset(dataset, tmp_path / "clip.json"))
+    assert restored.observations[0].keypoints == body()
+    assert restored.observations[1].keypoints is None
+    assert restored == dataset
+
+
+def test_keypoints_are_written_as_x_y_confidence_records(tmp_path: Path) -> None:
+    raw = json.loads(write_dataset(posed(), tmp_path / "clip.json").read_text(encoding="utf-8"))
+    written = raw["observations"][0]["keypoints"]
+    assert written == [
+        {"x": point.x, "y": point.y, "confidence": point.confidence} for point in body()
+    ]
+
+
+def test_keypoints_are_left_out_of_an_unmeasured_observation_not_written_as_null(
+    tmp_path: Path,
+) -> None:
+    """Unlike every other optional field: a null on thousands of observations swamps the file."""
+    raw = json.loads(write_dataset(posed(), tmp_path / "clip.json").read_text(encoding="utf-8"))
+    assert "keypoints" in raw["observations"][0]
+    assert "keypoints" not in raw["observations"][1]
+    assert "keypoints" not in raw["observations"][2]
+
+
+def test_an_explicit_null_keypoints_reads_as_unmeasured(tmp_path: Path) -> None:
+    payload = build_dataset().to_dict()
+    payload["observations"][0]["keypoints"] = None
+    restored = read_dataset(write_payload(tmp_path / "clip.json", payload))
+    assert restored.observations[0].keypoints is None
+
+
+@pytest.mark.parametrize(
+    "length", [0, 1, len(COCO_KEYPOINT_ORDER) - 1, len(COCO_KEYPOINT_ORDER) + 1]
+)
+def test_keypoints_of_any_other_length_are_malformed(tmp_path: Path, length: int) -> None:
+    payload = posed().to_dict()
+    payload["observations"][0]["keypoints"] = [
+        {"x": 1.0, "y": 2.0, "confidence": 0.5} for _ in range(length)
+    ]
+    path = write_payload(tmp_path / "clip.json", payload)
+    with pytest.raises(
+        MalformedDatasetError, match=f"keypoints must be a list of {len(COCO_KEYPOINT_ORDER)} points"
+    ):
+        read_dataset(path)
+
+
+@pytest.mark.parametrize("bad", ["nose", {"nose": {"x": 1}}, 17], ids=repr)
+def test_keypoints_that_are_not_a_list_are_malformed(tmp_path: Path, bad: object) -> None:
+    payload = posed().to_dict()
+    payload["observations"][0]["keypoints"] = bad
+    path = write_payload(tmp_path / "clip.json", payload)
+    with pytest.raises(
+        MalformedDatasetError, match=f"keypoints must be a list of {len(COCO_KEYPOINT_ORDER)} points"
+    ):
+        read_dataset(path)
+
+
+def test_a_keypoint_missing_its_confidence_is_malformed(tmp_path: Path) -> None:
+    payload = posed().to_dict()
+    del payload["observations"][0]["keypoints"][4]["confidence"]
+    path = write_payload(tmp_path / "clip.json", payload)
+    with pytest.raises(MalformedDatasetError, match="confidence"):
+        read_dataset(path)
+
+
+def test_a_0_5_0_file_still_reads_with_no_keypoints_and_keeps_its_version(
+    tmp_path: Path,
+) -> None:
+    payload = build_dataset().to_dict()
+    payload["schemaVersion"] = ATTACK_VERSION
+    restored = read_dataset(write_payload(tmp_path / "old.json", payload))
+    assert restored.schema_version == ATTACK_VERSION
+    assert restored.observations
+    assert all(observation.keypoints is None for observation in restored.observations)
+
+
+def test_a_0_5_0_file_written_back_is_a_0_6_0_file(tmp_path: Path) -> None:
+    payload = build_dataset().to_dict()
+    payload["schemaVersion"] = ATTACK_VERSION
+    restored = read_dataset(write_payload(tmp_path / "old.json", payload))
+    raw = json.loads(write_dataset(restored, tmp_path / "new.json").read_text(encoding="utf-8"))
+    assert raw["schemaVersion"] == CURRENT_VERSION
+
+
+@pytest.mark.parametrize("name", ["rotation_5_1", "serve_receive_5_1"])
+@pytest.mark.parametrize("slot", range(1, 7))
+def test_every_committed_fixture_file_is_0_6_0_with_no_keypoints(name: str, slot: int) -> None:
+    restored = read_dataset(FIXTURE_DATA / f"{name}_setter_slot_{slot}.json")
+    assert restored.schema_version == CURRENT_VERSION
+    assert all(observation.keypoints is None for observation in restored.observations)
+
+
+def test_describe_counts_the_posed_observations() -> None:
+    assert describe(build_dataset())["posedObservations"] == 0
+    assert describe(posed())["posedObservations"] == 1
+
+
+@pytest.mark.parametrize(
+    "length", [0, 1, len(COCO_KEYPOINT_ORDER) - 1, len(COCO_KEYPOINT_ORDER) + 1]
+)
+def test_the_writer_refuses_keypoints_of_any_other_length_and_writes_nothing(
+    tmp_path: Path, length: int
+) -> None:
+    """A file the reader would refuse is never written."""
+    dataset = posed()
+    dataset.observations[0] = dataclasses.replace(
+        dataset.observations[0], keypoints=body()[:length] if length <= len(body()) else body() + body()[:1]
+    )
+    target = tmp_path / "clip.json"
+    with pytest.raises(
+        ValueError, match=rf"keypoints must be {len(COCO_KEYPOINT_ORDER)} points, got {length};"
+    ):
+        write_dataset(dataset, target)
+    assert not target.exists()

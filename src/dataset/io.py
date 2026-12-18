@@ -101,9 +101,14 @@ def describe(dataset: Dataset) -> dict[str, Any]:
         "serveContact": dataset.serve_contact,
         "setContact": dataset.set_contact,
         "setterTouched": dataset.setter_touched,
+        "attackContact": dataset.attack_contact,
+        "attackZone": dataset.attack_zone,
         "analysedSide": None if analysed is None else analysed.side.value,
         "framesWithBall": sum(
             1 for frame in dataset.frames if frame.ball_position is not None
+        ),
+        "posedObservations": sum(
+            1 for observation in dataset.observations if observation.keypoints is not None
         ),
     }
 

@@ -12,7 +12,7 @@ What it reports
 
 - A contact: setContact that frame, setterTouched true.
 - No reversal at his hands, with the setter seen at every reversal: setterTouched false. A set taken by another player is not a setter contact.
-- Unresolved, saying why: no serve contact, not exactly one SETTER, no ball path, or a reversal where the setter was not seen and none at his hands.
+- Unresolved, saying why: no serve contact, not exactly one SETTER, no ball path, a reversal at another analysed player's hands (not the libero's) no more than set.max_short_of_net_metres short of the net with none at the setter's (otherFrame and otherTrack name it: another player set, or the setter is misnamed, which the ball cannot tell apart; added 2026-12-16 after USA - Bulgaria's 0124, 0116, 0136, 0041, 0020 and 0085), or a reversal where the setter was not seen and none at his hands.
 
 Written to the dataset as setContact and setterTouched (schema 0.4.0); an unresolved run clears both.
 
@@ -48,6 +48,7 @@ set.max_reach_box_widths       0.75  from the setter box's centre line; sets -0.
 set.max_above_box_top          0.5   above his box's top
 set.max_below_box_top          0.35  below his box's top; sets up to +0.10, others 0.53+
 set.max_frame_offset_seconds   0.1   nearest setter observation
+set.max_short_of_net_metres    4.2   another player at the ball this near the net makes it unresolved; sets 4.13 m or less, passes 3.44 m or more
 
 All starting values from six clips.
 

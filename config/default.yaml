@@ -110,6 +110,11 @@ sampling:
   serve_window: null
   # Frames either side of set contact to detect densely.
   set_window: null
+  # The runner shrinks a frame wider than this, keeping its aspect, before any
+  # stage sees it: every pixel threshold was measured on 1280x720 footage
+  # (USA - Brazil, Japan - Oman), and USA - Bulgaria is 1920x1080. 1280
+  # leaves the existing corpus untouched.
+  max_frame_width_pixels: 1280
 
 calibration:
   # Below this homography confidence the clip is reported unusable.
@@ -217,6 +222,28 @@ ball:
   # ...spanning at least this many pixels: a static object found frame after
   # frame moves 0-2 px. Starting value.
   min_track_travel_pixels: 60.0
+  # A candidate is dropped when the body in front of it, of the person boxes
+  # holding it, holds it within this many box heights of its bottom: a shoe.
+  # Measured 2026-12-16 on USA - Brazil and USA - Bulgaria's cached YOLO pass,
+  # people at detector.confidence: candidates pile up from 0.85 of the box
+  # height down (USA - Bulgaria 28,400 of 82,000 at 0.90-1.00, against 1,300
+  # per 0.05 band at 0.40-0.70); every set and attack point FR-30 and FR-31
+  # found sits at 0.00-0.30 of the body in front but rally_0001's set, at 0.84.
+  feet_band_box_heights: 0.1
+
+pose:
+  # FR-32 measures the setter's body on every frame this long before the set
+  # contact, up to and including it. Measured 2026-12-16 on the 18 USA - Brazil
+  # sets over this second: the setter has a box in 499 of 558 frames and a pose
+  # overlaps it in every one. Starting value.
+  window_seconds: 1.0
+  # The pose model's people at or above this confidence are considered; the
+  # value the measurement above ran at. Starting value.
+  min_confidence: 0.1
+  # The setter's pose overlaps his box at least this much, by intersection over
+  # union, and no other pose does. Measured on those 499 frames: the best
+  # overlap 0.64-0.99 (median 0.94), the runner-up at most 0.60 (p99 0.48).
+  min_box_overlap: 0.5
 
 set:
   # A lowest point of the ball's image path counts as a reversal when it falls
@@ -237,6 +264,12 @@ set:
   # The setter's box is taken from his observation nearest the reversal, within
   # this many seconds. Starting value.
   max_frame_offset_seconds: 0.1
+  # With no reversal at the setter's hands, one at another analysed player's
+  # hands no more than this many metres short of the net makes the result
+  # unresolved, not "no setter contact". Every set FR-30 found on the USA clips
+  # was taken 4.13 m or less short (USA - Bulgaria rally_0065); passes and digs
+  # on clips checked as no setter contact lie 3.44 m or more. Starting value.
+  max_short_of_net_metres: 4.2
 
 serve:
   # A server is off the floor when his box's foot edge sits more than this many
@@ -255,3 +288,65 @@ serve:
   # rotation_5, and the far team first plays again 1.8 s or more after it.
   # Starting value.
   max_jump_gap_seconds: 1.0
+  # The analysed team serves when one of its tracks stands cut off by the
+  # frame's bottom edge, behind the near baseline, out of the picture. A box
+  # within this many pixels of the bottom row is cut off: on the corpus such
+  # boxes end 718.6-720.0 on a 720-row frame.
+  frame_edge_tolerance_pixels: 3.0
+  # ...for at least this long in one run of the track's observations. Measured
+  # 2026-12-15 on 48 clips labelled by eye: near servers 0.37 s or more (one
+  # YOLO lost after a frame), far-serve clips no run before the serve.
+  min_near_server_seconds: 0.33
+  # ...starting within this many seconds of the clip's first frame. Near
+  # servers' runs start 0-4.7 s in; in clips where the far team served, runs
+  # (players chasing the ball off the bottom) start 6.7 s or later.
+  near_server_window_seconds: 6.0
+  # When no jump is found, the serve is read off FR-3's ball positions. Positions
+  # no more than this far apart in time are one flight: FR-3's own
+  # ball.max_gap_seconds, measured with it on the six rotation clips.
+  max_ball_gap_seconds: 0.17
+  # The ball's highest point is a candidate once it has fallen this far below
+  # it. Measured 2026-12-15 on 13 USA - Brazil serves labelled by eye: 40 and 60
+  # both find all 13 within 10 frames, 80 loses two (the path breaks before).
+  min_ball_drop_pixels: 60.0
+  # ...and is the serve when a player stood behind the serving baseline in this
+  # many seconds up to it. Starting value: the server waits there with the
+  # ball for seconds; 1.0 s kept one server tracked only 30 frames earlier.
+  ball_server_window_seconds: 1.0
+  # ...with his box top at least this many of its heights below the ball.
+  # Measured on the same clips: 0.25 keeps all 13 and agrees with the jump on
+  # 30 of 34; 0.5 loses one label, 0.75 six. A pre-serve toss reached 0.13 and
+  # a ball held at chest height -0.16.
+  min_ball_above_head_box_heights: 0.25
+
+attack:
+  # FR-31: where the ball goes after the set. Measured 2026-12-15 on the 18
+  # USA - Brazil clips where FR-30 found a set, each answer checked by eye.
+  # The attack is looked for within this many seconds after the set: the
+  # attacks found came 0.43-1.20 s after it; 3.0 changes nothing. Starting value.
+  window_seconds: 1.5
+  # Ball positions further apart than this start a new flight, as FR-3's
+  # ball.max_gap_seconds; the apex restarts there. Without the restart 0011 and
+  # 0039 lose their attack to a gap in the set's flight.
+  max_ball_gap_seconds: 0.17
+  # The set's apex is the highest point the ball later falls this far below.
+  # 20-30 keep every attack; 40 and up lose 0120, whose apex is only confirmed
+  # by the spike. The set rises 75-206 px after the setter's hands.
+  min_apex_drop_pixels: 30.0
+  # No attack once the ball has fallen this far below the apex. Right attacks
+  # fell at most 101 px; 0127's wrong one (a player across the net) 223.
+  # Starting value, one counterexample.
+  max_fall_pixels: 150.0
+  # The ball is at an attacker's hands within this many box widths of his box's
+  # centre line: the attacks lie at -0.68 to +0.68. Starting value.
+  max_reach_box_widths: 0.75
+  # ...and no more than this many box heights above his box's top: they lie at
+  # -0.49 to +0.05 below it (the first frame in reach). Starting value.
+  max_above_box_top: 0.5
+  # ...or below it. Starting value, as FR-30's.
+  max_below_box_top: 0.35
+  # An attacker's projected feet lie no more than this many metres short of the
+  # net on his side. Airborne, every attacker projected 0.38-8.6 m past it; the
+  # one wrong pick, a back-court player under a ball at the net (0085), stood
+  # 2.51 m short. Starting value.
+  max_short_of_net_metres: 1.0
