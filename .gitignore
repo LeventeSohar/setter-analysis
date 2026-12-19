@@ -8,3 +8,7 @@ __pycache__/
 *.mov
 runs/
 *.pt
+
+*.task
+/pose-results/
+.ruff_cache/

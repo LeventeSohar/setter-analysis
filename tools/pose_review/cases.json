@@ -1,0 +1,24 @@
+{
+  "reviewed_boxes":{"4":{"x":645,"y":198,"width":58,"height":292}},
+  "reviewed_crops":{"4":[600,145,740,525],"3":[880,164,995,526]},
+  "match":"usa-bra-vnl2026",
+  "crop_width_heights":0.66, "padding":0.15,
+  "min_score":0.5, "min_iou":0.5, "max_axis_cosine":0.04, "mp_detection":0.15, "mp_count":5,
+  "min_horizontal":0.45, "max_disagreement":0.16,
+  "direction_reviews":{
+    "usa-bra-vnl2026/rally_0042":{"status":"approved","zone":"RIGHT","attack_view":260,"contact":226},
+    "usa-bra-vnl2026/rally_0001":{"status":"approved","zone":"RIGHT","attack_view":226,"contact":194},
+    "usa-bra-vnl2026/rally_0020":{"status":"approved","zone":"RIGHT","attack_view":265,"contact":232},
+    "usa-bra-vnl2026/rally_0034":{"status":"approved","zone":"LEFT","attack_view":262,"contact":233},
+    "usa-bra-vnl2026/rally_0031":{"status":"approved","zone":"MIDDLE","attack_view":224,"contact":198},
+    "usa-bra-vnl2026/rally_0011":{"status":"approved","zone":"RIGHT","attack_view":252,"contact":213}
+  },
+  "cases":[
+    [1,42,226,21,"Rally 0042   /   Contact confirmed on video."],
+    [2,1,194,5,"FR-30 contact reviewed"],
+    [3,20,232,21,"Reviewed #11 through overlap. Track 21 at contact replaces track 13."],
+    [4,34,233,31,"Manual box on track 31 during a gap in setter track 16."],
+    [5,31,198,21,"Manual contact override. FR-30 selected frame 194 before touch."],
+    [6,11,213,6,"FR-30 contact reviewed"]
+  ]
+}
