@@ -22,6 +22,7 @@ with no defaults; only the CLI and shipped-file tests load the real one.
 from __future__ import annotations
 
 import csv
+import dataclasses
 import json
 import math
 import re
@@ -41,6 +42,7 @@ from src.classify.classifier import (
     FeatureRow,
     score,
 )
+from src.courtmodel.model import CourtModel
 from tools import export_reviewed
 
 LEFT, MIDDLE, RIGHT = DIRECTIONS
@@ -908,6 +910,214 @@ def test_the_evaluation_reports_pooled_and_per_match_scores_from_its_predictions
 
 
 # ----------------------------------------------------------------------------
+# fit: one feature set's model on every row, for the rally runner (FR-21)
+# ----------------------------------------------------------------------------
+
+# Two matches; the lateral position separates the directions, with two RIGHT
+# rows in match B away from the right (4.6 and 2.5 m across). Fitted on both
+# matches and on A alone the reference disagrees at three of the probes, so a
+# fit that dropped rows would be seen.
+FIT_A = [(0.5, 1.0, LEFT), (1.0, 1.5, LEFT), (0.3, 4.5, MIDDLE), (0.8, 4.0, MIDDLE), (1.2, 8.0, RIGHT), (0.6, 7.5, RIGHT)]
+FIT_B = [(0.7, 1.2, LEFT), (0.4, 4.4, MIDDLE), (0.9, 7.8, RIGHT), (0.5, 4.6, RIGHT), (2.0, 2.5, RIGHT)]
+FIT_PROBES = [[0.6, 1.0], [0.6, 4.5], [1.2, 8.0], [2.0, 3.0], [0.5, 3.0], [1.5, 3.2], [2.0, 2.0]]
+
+
+def fit_rows(cases=None) -> list[FeatureRow]:
+    """FIT_A as match "a" and FIT_B as match "b"."""
+    if cases is None:
+        cases = [("a", c) for c in FIT_A] + [("b", c) for c in FIT_B]
+    return [
+        row(f"{m}/{i}", m, d, distance=x, lateral=lat) for i, (m, (x, lat, d)) in enumerate(cases)
+    ]
+
+
+def model_outputs(model, values: Sequence[Optional[float]]) -> list[float]:
+    """The fitted model's three outputs for raw inputs, from its own fills and coefficients."""
+    filled = [f if v is None else v for v, f in zip(values, model.fills)]
+    x = model.design(filled)
+    return [sum(x[i] * model.coefficients[i][c] for i in range(len(x))) for c in range(len(DIRECTIONS))]
+
+
+def test_fit_is_exported_with_its_model():
+    from src.classify import DirectionModel
+
+    model = classifier().fit(fit_rows(), "position")
+    assert isinstance(model, DirectionModel)
+
+
+def test_fit_refuses_an_unknown_feature_set_naming_the_known_ones():
+    known = ", ".join(FEATURE_SETS)
+    with pytest.raises(ClassifyError, match=re.escape(f"unknown feature set 'nope'; known: {known}")):
+        classifier().fit(fit_rows(), "nope")
+
+
+@pytest.mark.parametrize("bad", ["left", "UP", ""])
+def test_fit_refuses_a_direction_outside_the_three_naming_the_clip(bad: str):
+    rows = fit_rows() + [row("c/odd", "c", bad, 1.0)]
+    expected = f"c/odd has direction {bad!r}, not one of LEFT, MIDDLE, RIGHT"
+    with pytest.raises(ClassifyError, match=re.escape(expected)):
+        classifier().fit(rows, "position")
+
+
+def test_fit_refuses_rows_missing_a_direction_naming_it():
+    rows = [r for r in fit_rows() if r.direction != MIDDLE]
+    with pytest.raises(ClassifyError, match=r"^the rows hold no MIDDLE to fit on$"):
+        classifier().fit(rows, "position")
+
+
+def test_fit_refuses_rows_missing_two_directions_naming_both():
+    rows = [r for r in fit_rows() if r.direction == RIGHT]
+    with pytest.raises(ClassifyError, match=r"^the rows hold no LEFT, MIDDLE to fit on$"):
+        classifier().fit(rows, "position")
+
+
+def test_fit_refuses_no_rows_naming_every_direction():
+    with pytest.raises(ClassifyError, match=r"^the rows hold no LEFT, MIDDLE, RIGHT to fit on$"):
+        classifier().fit([], "position")
+
+
+def test_the_majority_fit_refuses_a_missing_direction_too():
+    with pytest.raises(ClassifyError, match="the rows hold no RIGHT to fit on"):
+        classifier().fit(train_rows([LEFT, MIDDLE, MIDDLE]), "majority")
+
+
+def test_fit_needs_only_one_match_unlike_evaluate():
+    """Nothing is held out, so one match is enough to fit on."""
+    rows = train_rows(DIRECTIONS, distances=[0.0, 1.0, 2.0])
+    with pytest.raises(ClassifyError, match="holding one out needs at least two"):
+        classifier().evaluate(rows, "distance")
+    assert classifier().fit(rows, "distance").predict(row("x", "", "", 0.0)) in DIRECTIONS
+
+
+@pytest.mark.parametrize(
+    "training, expected",
+    [
+        ([MIDDLE, MIDDLE, LEFT, RIGHT], MIDDLE),
+        ([RIGHT, RIGHT, LEFT, MIDDLE], RIGHT),
+        ([LEFT, MIDDLE, RIGHT], LEFT),
+        ([LEFT, LEFT, RIGHT, RIGHT, MIDDLE], LEFT),
+        ([MIDDLE, MIDDLE, RIGHT, RIGHT, LEFT], MIDDLE),
+    ],
+    ids=["middle-most", "right-most", "three-way-tie", "left-right-tie", "middle-right-tie"],
+)
+def test_the_majority_fit_predicts_the_most_common_direction_ties_to_left_then_middle(training, expected):
+    model = classifier().fit(train_rows(training), "majority")
+    assert model.majority == expected
+    for probe in probe_rows(distances=[0.0, 9.0, None], angles=[45, -45, None]):
+        assert model.predict(probe) == expected
+
+
+def test_the_majority_fit_ignores_every_input():
+    model = classifier().fit(train_rows([MIDDLE, MIDDLE, LEFT, RIGHT], distances=[0.0, 0.0, 5.0, 9.0]), "majority")
+    assert model.names == ()
+    assert model.predict(row("x", "", "", 9.0, 45, 8.0)) == MIDDLE
+
+
+def test_the_fitted_outputs_match_the_reference_fitted_on_every_row():
+    rows = fit_rows()
+    model = classifier().fit(rows, "position")
+    train_inputs = [[r.net_distance, r.lateral_position] for r in rows]
+    labels = [r.direction for r in rows]
+    expected = reference_outputs(train_inputs, labels, FIT_PROBES + train_inputs, PENALTY)
+    for values, outputs in zip(FIT_PROBES + train_inputs, expected):
+        assert model_outputs(model, values) == pytest.approx(outputs, abs=1e-9)
+
+
+def test_the_fitted_predictions_match_the_reference_and_not_a_fit_on_one_match():
+    rows = fit_rows()
+    model = classifier().fit(rows, "position")
+    train_inputs = [[r.net_distance, r.lateral_position] for r in rows]
+    labels = [r.direction for r in rows]
+    on_all = reference_labels(train_inputs, labels, FIT_PROBES, PENALTY)
+    a_only = [r for r in rows if r.match_id == "a"]
+    on_a = reference_labels(
+        [[r.net_distance, r.lateral_position] for r in a_only], [r.direction for r in a_only], FIT_PROBES, PENALTY
+    )
+    assert on_all != on_a
+    assert [model.predict(row("p", "", "", x, None, lat)) for x, lat in FIT_PROBES] == on_all
+
+
+def test_a_fitted_model_s_training_prediction_is_the_reference_s_not_the_truth():
+    """Fitted on a row, the model can still get it wrong: fit's accuracy is not a score."""
+    rows = fit_rows()
+    model = classifier().fit(rows, "position")
+    train_inputs = [[r.net_distance, r.lateral_position] for r in rows]
+    expected = reference_labels(train_inputs, [r.direction for r in rows], train_inputs, PENALTY)
+    assert expected != [r.direction for r in rows]
+    assert [model.predict(r) for r in rows] == expected
+
+
+def test_the_fitted_model_reads_only_its_feature_set_s_inputs():
+    model = classifier().fit(fit_rows(), "position")
+    assert model.names == FEATURE_SETS["position"]
+    base = row("p", "", "", 0.6, None, 1.0)
+    assert model.predict(base) == model.predict(row("p", "", "", 0.6, 80.0, 1.0))
+
+
+def test_the_design_is_one_then_each_input_standardised_on_the_rows():
+    rows = fit_rows()
+    model = classifier().fit(rows, "position")
+    distances = [r.net_distance for r in rows]
+    laterals = [r.lateral_position for r in rows]
+    expected = [
+        1.0,
+        (0.6 - statistics.fmean(distances)) / statistics.pstdev(distances),
+        (1.0 - statistics.fmean(laterals)) / statistics.pstdev(laterals),
+    ]
+    assert model.design([0.6, 1.0]) == pytest.approx(expected)
+
+
+def test_an_input_constant_over_the_rows_is_centred_only():
+    rows = train_rows(DIRECTIONS, distances=[3.0, 3.0, 3.0])
+    model = classifier().fit(rows, "distance")
+    assert model.design([5.0]) == pytest.approx([1.0, 2.0])
+
+
+def test_a_missing_input_takes_the_training_median_not_the_mean():
+    """Distances 0, 1, 2 and 100: median 1.5, mean 25.75, and the two answer differently."""
+    directions = [LEFT, MIDDLE, RIGHT, RIGHT]
+    distances = [0.0, 1.0, 2.0, 100.0]
+    inputs = [[x] for x in distances]
+    at_median = reference_labels(inputs, directions, [[1.5]], PENALTY)
+    at_mean = reference_labels(inputs, directions, [[25.75]], PENALTY)
+    assert at_median != at_mean
+    model = classifier().fit(train_rows(directions, distances=distances), "distance")
+    assert model.fills == (statistics.median(distances),)
+    assert [model.predict(row("x", "", "", None))] == at_median
+    assert model.predict(row("x", "", "", None)) == model.predict(row("x", "", "", 1.5))
+
+
+def test_a_missing_training_input_is_filled_from_the_others_median():
+    directions = [LEFT, MIDDLE, RIGHT, RIGHT, MIDDLE]
+    distances = [0.0, 1.0, 2.0, 100.0, None]
+    model = classifier().fit(train_rows(directions, distances=distances), "distance")
+    assert model.fills == (statistics.median([0.0, 1.0, 2.0, 100.0]),)
+
+
+def test_an_input_missing_from_every_row_is_filled_with_zero():
+    model = classifier().fit(train_rows(DIRECTIONS, distances=[0.0, 1.0, 2.0]), "position")
+    assert model.fills[FEATURE_SETS["position"].index("lateral_position")] == 0.0
+
+
+@pytest.mark.parametrize("feature_set", list(FEATURE_SETS))
+def test_evaluate_predicts_each_match_with_the_model_fit_gives_on_the_others(feature_set: str):
+    """``evaluate`` and ``fit`` share one fit: each held-out prediction is the
+    prediction of ``fit`` on the other matches."""
+    rows = fit_rows() + [row("c/0", "c", LEFT, 0.6, 30.0, 1.4), row("c/1", "c", RIGHT, 1.1, -40.0, 7.0)]
+    rows = [
+        dataclasses.replace(r, shoulder_angle=10.0 * i) if r.shoulder_angle is None else r
+        for i, r in enumerate(rows)
+    ]
+    stage = classifier()
+    evaluation = stage.evaluate(rows, feature_set)
+    for match in {r.match_id for r in rows}:
+        model = stage.fit([r for r in rows if r.match_id != match], feature_set)
+        for r in rows:
+            if r.match_id == match:
+                assert evaluation.predictions[r.clip_id] == model.predict(r), (feature_set, r.clip_id)
+
+
+# ----------------------------------------------------------------------------
 # The CLI
 # ----------------------------------------------------------------------------
 
@@ -1229,37 +1439,42 @@ def test_the_shipped_config_on_the_shipped_table_gives_the_readmes_table(feature
     assert round(evaluation.pooled.macro_f1, 3) == macro_f1
 
 
-# The README's conclusion: "Only position beats the majority's raw count, by
-# four rows, and it gets 2 of the 30 RIGHT sets right".
-POSITION_LEAD_ROWS = 4
-POSITION_RIGHT_CORRECT = 2
+# The README's conclusion: "No set beats the majority's raw count by more than
+# one row: position, both and both_missing reach 40/90 against 39, and position
+# gets 3 of the 30 RIGHT sets right". The sets and the lead are checked against
+# the README's own table; the RIGHT count against the stage on the shipped table.
+SETS_BEATING_THE_MAJORITY = {"position", "both", "both_missing"}
+LARGEST_LEAD_ROWS = 1
 
 
-def test_only_position_beats_the_majoritys_raw_count_by_four_rows():
+def test_no_set_beats_the_majoritys_raw_count_by_more_than_one_row():
     """The README's own conclusion, checked against its table rather than restated."""
     results = readme_results()
     majority = results["majority"][0]
     beating = {name for name, (correct, *_) in results.items() if correct > majority}
-    assert beating == {"position"}
-    assert results["position"][0] - majority == POSITION_LEAD_ROWS
+    assert beating == SETS_BEATING_THE_MAJORITY
+    assert max(correct for correct, *_ in results.values()) - majority == LARGEST_LEAD_ROWS
 
 
-def test_position_gets_two_of_the_thirty_right_sets_on_the_shipped_table():
+def test_position_gets_the_readmes_count_of_right_sets_on_the_shipped_table():
     from src.config.loader import DEFAULT_CONFIG_PATH, load_config
 
+    hit = re.search(r"position gets (\d+) of the (\d+) RIGHT sets right", README.read_text(encoding="utf-8"))
+    assert hit, "the README no longer states how many RIGHT sets position gets right"
     stage = DirectionClassifier(load_config(DEFAULT_CONFIG_PATH))
     evaluation = stage.evaluate(cli.read_rows(SHIPPED_TABLE), "position")
     right = DIRECTIONS.index(RIGHT)
-    assert sum(evaluation.pooled.confusion[right]) == SHIPPED_COUNTS[RIGHT]
-    assert evaluation.pooled.confusion[right][right] == POSITION_RIGHT_CORRECT
+    assert sum(evaluation.pooled.confusion[right]) == int(hit.group(2)) == SHIPPED_COUNTS[RIGHT]
+    assert evaluation.pooled.confusion[right][right] == int(hit.group(1))
 
 
-def test_the_readme_s_count_of_rows_without_a_lateral_position_is_the_shipped_table_s():
-    hit = re.search(r"(\d+) of the (\d+) rows have no lateral position", README.read_text(encoding="utf-8"))
-    assert hit, "the README no longer states how many rows lack a lateral position"
+def test_the_readme_s_count_of_rows_without_a_position_is_the_shipped_table_s():
+    hit = re.search(r"(\d+) of the (\d+) still have none", README.read_text(encoding="utf-8"))
+    assert hit, "the README no longer states how many rows lack a position"
     rows = cli.read_rows(SHIPPED_TABLE)
     assert int(hit.group(2)) == len(rows)
     assert int(hit.group(1)) == sum(r.lateral_position is None for r in rows)
+    assert int(hit.group(1)) == sum(r.net_distance is None for r in rows)
 
 
 def test_the_shipped_table_carries_a_lateral_position():
@@ -1270,6 +1485,42 @@ def test_the_shipped_table_carries_a_lateral_position():
     assert header == list(export_reviewed.COLUMNS)
     rows = cli.read_rows(SHIPPED_TABLE)
     assert any(r.lateral_position is not None for r in rows)
+
+
+# From the developer's 2026-12-19 measurement (CONTEXT.md section 7, "Recovering
+# missing setter positions"): 7 of the study's 20 missing positions recovered,
+# 4 by a lent transform and 3 by applying the bounds first.
+SHIPPED_WITH_POSITION = 77
+SHIPPED_OWN = 73
+SHIPPED_LENT = 4
+
+
+def shipped_records() -> list[dict[str, str]]:
+    with SHIPPED_TABLE.open(newline="", encoding="utf-8") as handle:
+        return list(csv.DictReader(handle))
+
+
+def test_the_shipped_table_s_position_sources():
+    records = shipped_records()
+    sources = [r["position_source"] for r in records]
+    assert sum(s == "own" for s in sources) == SHIPPED_OWN
+    assert sum(s.startswith("match ") for s in sources) == SHIPPED_LENT
+    assert sum(s == "missing" for s in sources) == SHIPPED_ROWS - SHIPPED_WITH_POSITION
+    assert SHIPPED_OWN + SHIPPED_LENT == SHIPPED_WITH_POSITION
+    assert all(s in ("own", "missing") or re.fullmatch(r"match rally_\d{4}", s) for s in sources)
+
+
+def test_a_shipped_row_has_both_position_cells_exactly_when_its_source_is_not_missing():
+    for r in shipped_records():
+        filled = (r["net_distance"] != "", r["lateral_position"] != "")
+        assert filled == ((True, True) if r["position_source"] != "missing" else (False, False)), r["clip_id"]
+
+
+def test_no_shipped_row_borrows_a_transform_from_usa_brazil():
+    """The docstring: USA - Brazil's camera moves, so it never lends one."""
+    for r in shipped_records():
+        if r["position_source"].startswith("match "):
+            assert r["match_id"] != "usa-bra-vnl2026", r["clip_id"]
 
 
 def test_the_cli_with_no_arguments_evaluates_the_shipped_table(capsys):
@@ -1289,349 +1540,6 @@ def study_results() -> Path:
     return STUDY_RESULTS
 
 
-def test_the_studys_saved_scores_reproduce(study_results: Path):
-    """The module docstring: written to reproduce scores.csv exactly at 100 ms,
-    paired, all rows, pooled and per held-out match."""
-    with (study_results / "measurements.csv").open(newline="") as handle:
-        study_match = {r["clip"]: r["match"] for r in csv.DictReader(handle)}
-    rows = cli.read_rows(SHIPPED_TABLE)
-    name_of = {r.match_id: study_match[r.clip_id] for r in rows}
-    with (study_results / "scores.csv").open(newline="") as handle:
-        saved = [
-            r for r in csv.DictReader(handle)
-            if r["ms"] == export_reviewed.CUTOFF_MS and r["source"] == export_reviewed.SOURCE and r["subset"] == "all"
-        ]
-    assert {r["model"] for r in saved} == {"majority", "distance", "orientation", "both"}
-    stage = classifier(PENALTY)
-    for model in {r["model"] for r in saved}:
-        evaluation = stage.evaluate(rows, model)
-        mine = {"pooled": evaluation.pooled} | {name_of[m]: s for m, s in evaluation.by_match.items()}
-        for r in (r for r in saved if r["model"] == model):
-            got = mine[r["holdout"]]
-            assert (got.correct, got.total) == (int(r["correct"]), int(r["total"])), (model, r["holdout"])
-            assert round(got.balanced, 3) == float(r["balanced"]), (model, r["holdout"])
-            assert round(got.macro_f1, 3) == float(r["macro_f1"]), (model, r["holdout"])
-
-
-# ----------------------------------------------------------------------------
-# tools/export_reviewed.py
-# ----------------------------------------------------------------------------
-
-MEASUREMENT_COLUMNS = ("id", "clip", "match", "direction", "ms", "source", "distance_m", "angle_deg")
-
-
-FLIGHT_COLUMNS = ("ms", "id", "clip", "direction", "net_distance", "court_x")
-LATERAL = "4.5"
-"""Every synthetic clip's ``court_x`` at the cutoff unless a test says otherwise."""
-FLIGHT_NAME = "flight/rally_features.csv"
-"""The flight file's path relative to the fixture's root, as the tool names it."""
-STUDY_NAME = "study/measurements.csv"
-
-
-@pytest.fixture
-def export_paths(tmp_path, monkeypatch) -> tuple[Path, Path]:
-    """Point the tool at a synthetic study and a table under a temporary root.
-
-    The flight file is written from the study file when ``main`` runs, one
-    cutoff row per clip at ``LATERAL``, unless a test wrote one itself.
-    """
-    study = tmp_path / "study" / "measurements.csv"
-    study.parent.mkdir()
-    flight = tmp_path / "flight" / "rally_features.csv"
-    flight.parent.mkdir()
-    table = tmp_path / "corpus" / "reviewed_features.csv"
-    table.parent.mkdir()
-    monkeypatch.setattr(export_reviewed, "ROOT", tmp_path)
-    monkeypatch.setattr(export_reviewed, "STUDY", study)
-    monkeypatch.setattr(export_reviewed, "FLIGHT", flight)
-    monkeypatch.setattr(export_reviewed, "TABLE", table)
-    real_write = export_reviewed._write
-
-    def write_with_flight() -> int:
-        if not flight.exists():
-            with study.open(newline="") as handle:
-                clips = sorted({r["clip"] for r in csv.DictReader(handle)})
-            write_flight(flight, [flight_row(c, LATERAL) for c in clips])
-        return real_write()
-
-    monkeypatch.setattr(export_reviewed, "_write", write_with_flight)
-    return study, table
-
-
-def write_flight(path: Path, rows: Sequence[dict[str, str]]) -> None:
-    with path.open("w", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=FLIGHT_COLUMNS)
-        writer.writeheader()
-        writer.writerows(rows)
-
-
-def flight_row(clip: str, court_x: str, ms: str = "100") -> dict[str, str]:
-    return {
-        "ms": ms, "id": "X", "clip": clip, "direction": "?", "net_distance": "99",
-        "court_x": court_x,
-    }
-
-
-def write_measurements(path: Path, rows: Sequence[dict[str, str]]) -> None:
-    with path.open("w", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=MEASUREMENT_COLUMNS)
-        writer.writeheader()
-        writer.writerows(rows)
-
-
-def measurement(id_: str, clip: str, direction: str, ms: str, source: str, distance: str, angle: str) -> dict[str, str]:
-    return {
-        "id": id_, "clip": clip, "match": "STUDY NAME", "direction": direction,
-        "ms": ms, "source": source, "distance_m": distance, "angle_deg": angle,
-    }
-
-
-def read_table(path: Path) -> list[list[str]]:
-    with path.open(newline="") as handle:
-        return list(csv.reader(handle))
-
-
-CUT, SRC = export_reviewed.CUTOFF_MS, export_reviewed.SOURCE
-
-
-def test_the_export_keeps_the_primary_cutoff_and_estimator_only(export_paths, capsys):
-    study, table = export_paths
-    write_measurements(
-        study,
-        [
-            measurement("L01", "m-a/rally_0002", LEFT, CUT, SRC, "1.5", "-20.5"),
-            measurement("L01", "m-a/rally_0002", LEFT, "300", SRC, "9", "9"),
-            measurement("L01", "m-a/rally_0002", LEFT, CUT, "mp", "8", "8"),
-            measurement("R01", "m-b/rally_0001", RIGHT, CUT, SRC, "0.25", "45"),
-        ],
-    )
-    assert export_reviewed.main() == 0
-    written = read_table(table)
-    assert written[0] == list(export_reviewed.COLUMNS)
-    assert written[1:] == [
-        ["m-a/rally_0002", "m-a", "L01", LEFT, "1.5", LATERAL, "-20.5"],
-        ["m-b/rally_0001", "m-b", "R01", RIGHT, "0.25", LATERAL, "45"],
-    ]
-    assert "wrote 2 rows to corpus/reviewed_features.csv" in capsys.readouterr().out
-
-
-def test_the_export_sorts_by_clip_and_takes_the_match_from_it(export_paths):
-    study, table = export_paths
-    write_measurements(
-        study,
-        [
-            measurement("M02", "zz/rally_0001", MIDDLE, CUT, SRC, "1", "1"),
-            measurement("M01", "aa/rally_0010", MIDDLE, CUT, SRC, "1", "1"),
-            measurement("M03", "aa/rally_0002", MIDDLE, CUT, SRC, "1", "1"),
-        ],
-    )
-    export_reviewed.main()
-    assert [(r[0], r[1]) for r in read_table(table)[1:]] == [
-        ("aa/rally_0002", "aa"), ("aa/rally_0010", "aa"), ("zz/rally_0001", "zz"),
-    ]
-
-
-@pytest.mark.parametrize("cell", ["", "nan", "inf", "-inf", "NaN"])
-def test_the_export_writes_a_missing_or_non_finite_value_as_an_empty_cell(export_paths, cell: str):
-    study, table = export_paths
-    write_measurements(study, [measurement("L01", "a/r1", LEFT, CUT, SRC, cell, cell)])
-    export_reviewed.main()
-    written = dict(zip(export_reviewed.COLUMNS, read_table(table)[1]))
-    assert (written["net_distance"], written["shoulder_angle"]) == ("", "")
-
-
-def test_the_export_writes_finite_numbers_as_written():
-    assert export_reviewed.number("1.500") == "1.500"
-    assert export_reviewed.number("-0") == "-0"
-    assert export_reviewed.number("nan") == ""
-
-
-def test_the_exported_table_reads_back_into_the_stage(export_paths):
-    study, table = export_paths
-    write_measurements(
-        study,
-        [
-            measurement("L01", "a/r1", LEFT, CUT, SRC, "1.5", ""),
-            measurement("M01", "a/r2", MIDDLE, CUT, SRC, "nan", "30"),
-        ],
-    )
-    export_reviewed.main()
-    assert cli.read_rows(table) == [
-        FeatureRow("a/r1", "a", LEFT, 1.5, None, float(LATERAL)),
-        FeatureRow("a/r2", "a", MIDDLE, None, 30.0, float(LATERAL)),
-    ]
-
-
-def test_the_export_overwrites_an_existing_table(export_paths):
-    study, table = export_paths
-    table.write_text("stale\n")
-    write_measurements(study, [measurement("L01", "a/r1", LEFT, CUT, SRC, "1", "2")])
-    export_reviewed.main()
-    assert "stale" not in table.read_text()
-
-
-@pytest.mark.parametrize("column", ["distance_m", "angle_deg"])
-def test_the_export_refuses_a_cell_that_is_not_a_number_naming_the_study(export_paths, capsys, column: str):
-    study, table = export_paths
-    bad = measurement("M01", "a/r2", MIDDLE, CUT, SRC, "1", "2") | {column: "n/a"}
-    write_measurements(study, [measurement("L01", "a/r1", LEFT, CUT, SRC, "1", "2"), bad])
-    assert export_reviewed.main() == 1
-    printed = capsys.readouterr().out
-    assert f"error: {STUDY_NAME} holds a cell that is not a number:" in printed
-    assert FLIGHT_NAME not in printed
-    assert "n/a" in printed
-    assert "wrote" not in printed
-
-
-def test_a_refused_export_leaves_the_existing_table_untouched(export_paths):
-    """Every cell is read before the table is opened. The bad row sorts last,
-    so a tool writing as it read would already have truncated the table."""
-    study, table = export_paths
-    table.write_text("the previous table\n")
-    write_measurements(
-        study,
-        [
-            measurement("L01", "a/r1", LEFT, CUT, SRC, "1", "2"),
-            measurement("M01", "z/r9", MIDDLE, CUT, SRC, "1", "north"),
-        ],
-    )
-    assert export_reviewed.main() == 1
-    assert table.read_text() == "the previous table\n"
-
-
-def test_a_bad_cell_outside_the_cutoff_does_not_stop_the_export(export_paths):
-    study, table = export_paths
-    write_measurements(
-        study,
-        [
-            measurement("L01", "a/r1", LEFT, CUT, SRC, "1", "2"),
-            measurement("L01", "a/r1", LEFT, "300", SRC, "n/a", "n/a"),
-        ],
-    )
-    assert export_reviewed.main() == 0
-    assert len(read_table(table)) == 2
-
-
-def test_the_lateral_column_stands_between_net_distance_and_shoulder_angle():
-    columns = export_reviewed.COLUMNS
-    assert columns.index("lateral_position") == columns.index("net_distance") + 1
-    assert columns.index("shoulder_angle") == columns.index("lateral_position") + 1
-
-
-def test_the_lateral_position_is_the_flight_file_s_court_x_for_the_same_clip(export_paths):
-    """Each clip's own court_x at the cutoff, whatever order the flight file
-    holds them in, and not another cutoff's."""
-    study, table = export_paths
-    write_measurements(
-        study,
-        [
-            measurement("L01", "a/r1", LEFT, CUT, SRC, "1", "2"),
-            measurement("R01", "b/r7", RIGHT, CUT, SRC, "1", "2"),
-        ],
-    )
-    write_flight(
-        export_reviewed.FLIGHT,
-        [
-            flight_row("b/r7", "7.25"),
-            flight_row("a/r1", "8.8", ms="300"),
-            flight_row("a/r1", "1.75"),
-            flight_row("b/r7", "0.1", ms="200"),
-            flight_row("z/unused", "5"),
-        ],
-    )
-    assert export_reviewed.main() == 0
-    lateral = {r[0]: dict(zip(export_reviewed.COLUMNS, r))["lateral_position"] for r in read_table(table)[1:]}
-    assert lateral == {"a/r1": "1.75", "b/r7": "7.25"}
-
-
-@pytest.mark.parametrize("cell", ["", "nan", "inf", "-inf", "NaN"])
-def test_a_missing_or_non_finite_court_x_is_an_empty_lateral_cell(export_paths, cell: str):
-    study, table = export_paths
-    write_measurements(study, [measurement("L01", "a/r1", LEFT, CUT, SRC, "1.5", "-3")])
-    write_flight(export_reviewed.FLIGHT, [flight_row("a/r1", cell)])
-    assert export_reviewed.main() == 0
-    written = dict(zip(export_reviewed.COLUMNS, read_table(table)[1]))
-    assert (written["net_distance"], written["lateral_position"], written["shoulder_angle"]) == (
-        "1.5", "", "-3",
-    )
-
-
-def test_a_study_clip_with_no_flight_row_is_refused_naming_the_flight_file(export_paths, capsys):
-    """Every clip without a row is named, sorted; a row at another cutoff does
-    not count. The table is left as it was."""
-    study, table = export_paths
-    table.write_text("the previous table\n")
-    write_measurements(
-        study,
-        [
-            measurement("M02", "z/r9", MIDDLE, CUT, SRC, "1", "2"),
-            measurement("L01", "a/r1", LEFT, CUT, SRC, "1", "2"),
-            measurement("M01", "a/r2", MIDDLE, CUT, SRC, "1", "2"),
-        ],
-    )
-    write_flight(export_reviewed.FLIGHT, [flight_row("a/r1", "3"), flight_row("a/r2", "3", ms="300")])
-    assert export_reviewed.main() == 1
-    printed = capsys.readouterr().out
-    assert f"error: {FLIGHT_NAME} has no {CUT} ms row for a/r2, z/r9" in printed
-    assert "wrote" not in printed
-    assert table.read_text() == "the previous table\n"
-
-
-def test_two_cutoff_rows_for_a_used_clip_are_refused_naming_the_clip(export_paths, capsys):
-    study, table = export_paths
-    table.write_text("the previous table\n")
-    write_measurements(study, [measurement("L01", "a/r1", LEFT, CUT, SRC, "1", "2")])
-    write_flight(export_reviewed.FLIGHT, [flight_row("a/r1", "3"), flight_row("a/r1", "3")])
-    assert export_reviewed.main() == 1
-    printed = capsys.readouterr().out
-    assert f"error: {FLIGHT_NAME} has two {CUT} ms rows for a/r1" in printed
-    assert table.read_text() == "the previous table\n"
-
-
-def test_two_rows_for_a_clip_at_different_cutoffs_or_for_an_unused_clip_are_accepted(export_paths):
-    study, table = export_paths
-    write_measurements(study, [measurement("L01", "a/r1", LEFT, CUT, SRC, "1", "2")])
-    write_flight(
-        export_reviewed.FLIGHT,
-        [
-            flight_row("a/r1", "3"), flight_row("a/r1", "8", ms="300"),
-            flight_row("z/unused", "5"), flight_row("z/unused", "6"),
-        ],
-    )
-    assert export_reviewed.main() == 0
-    assert dict(zip(export_reviewed.COLUMNS, read_table(table)[1]))["lateral_position"] == "3"
-
-
-@pytest.mark.parametrize("ms", [CUT, "300"])
-def test_a_bad_cell_for_a_clip_the_study_does_not_hold_does_not_stop_the_export(export_paths, ms):
-    study, table = export_paths
-    write_measurements(study, [measurement("L01", "a/r1", LEFT, CUT, SRC, "1", "2")])
-    write_flight(export_reviewed.FLIGHT, [flight_row("a/r1", "3"), flight_row("z/unused", "n/a", ms=ms)])
-    assert export_reviewed.main() == 0
-    assert len(read_table(table)) == 2
-
-
-def test_a_bad_cell_at_another_cutoff_of_a_used_clip_does_not_stop_the_export(export_paths):
-    study, table = export_paths
-    write_measurements(study, [measurement("L01", "a/r1", LEFT, CUT, SRC, "1", "2")])
-    write_flight(export_reviewed.FLIGHT, [flight_row("a/r1", "3"), flight_row("a/r1", "n/a", ms="300")])
-    assert export_reviewed.main() == 0
-
-
-def test_a_court_x_that_is_not_a_number_is_refused_naming_the_flight_file(export_paths, capsys):
-    study, table = export_paths
-    table.write_text("the previous table\n")
-    write_measurements(study, [measurement("L01", "a/r1", LEFT, CUT, SRC, "1", "2")])
-    write_flight(export_reviewed.FLIGHT, [flight_row("a/r1", "wide")])
-    assert export_reviewed.main() == 1
-    printed = capsys.readouterr().out
-    assert f"error: {FLIGHT_NAME} holds a cell that is not a number:" in printed
-    assert STUDY_NAME not in printed
-    assert "wide" in printed
-    assert "wrote" not in printed
-    assert table.read_text() == "the previous table\n"
-
-
 @pytest.fixture
 def flight_results() -> Path:
     """The flight-90 study's saved features, gitignored; absent on a fresh clone."""
@@ -1641,12 +1549,1077 @@ def flight_results() -> Path:
     return path
 
 
-def test_the_shipped_table_is_what_the_export_writes(
-    study_results: Path, flight_results: Path, tmp_path, monkeypatch
-):
+def study_rows(study_results: Path, flight_results: Path) -> list[FeatureRow]:
+    """The 90 rows as the study held them: its own net distance at the cutoff and
+    the flight-90 study's court_x, the table before the positions were re-measured."""
+    with (study_results / "measurements.csv").open(newline="") as handle:
+        measured = [
+            r for r in csv.DictReader(handle)
+            if r["ms"] == export_reviewed.CUTOFF_MS and r["source"] == export_reviewed.SOURCE
+        ]
+    with flight_results.open(newline="") as handle:
+        court_x = {r["clip"]: r["court_x"] for r in csv.DictReader(handle) if r["ms"] == export_reviewed.CUTOFF_MS}
+
+    def value(text: str) -> Optional[float]:
+        return float(text) if text != "" and math.isfinite(float(text)) else None
+
+    return [
+        FeatureRow(
+            r["clip"], r["clip"].split("/")[0], r["direction"],
+            value(r["distance_m"]), value(r["angle_deg"]), value(court_x[r["clip"]]),
+        )
+        for r in measured
+    ]
+
+
+def saved_scores(study_results: Path) -> list[dict[str, str]]:
+    with (study_results / "scores.csv").open(newline="") as handle:
+        return [
+            r for r in csv.DictReader(handle)
+            if r["ms"] == export_reviewed.CUTOFF_MS and r["source"] == export_reviewed.SOURCE and r["subset"] == "all"
+        ]
+
+
+def scores_agree(rows: Sequence[FeatureRow], study_results: Path, model: str) -> bool:
+    """Whether the stage's pooled and per-match scores for ``model`` are the study's."""
+    with (study_results / "measurements.csv").open(newline="") as handle:
+        study_match = {r["clip"]: r["match"] for r in csv.DictReader(handle)}
+    name_of = {r.match_id: study_match[r.clip_id] for r in rows}
+    evaluation = classifier(PENALTY).evaluate(list(rows), model)
+    mine = {"pooled": evaluation.pooled} | {name_of[m]: s for m, s in evaluation.by_match.items()}
+    for r in (r for r in saved_scores(study_results) if r["model"] == model):
+        got = mine[r["holdout"]]
+        if (got.correct, got.total) != (int(r["correct"]), int(r["total"])):
+            return False
+        if round(got.balanced, 3) != float(r["balanced"]) or round(got.macro_f1, 3) != float(r["macro_f1"]):
+            return False
+    return True
+
+
+STUDY_MODELS = {"majority", "distance", "orientation", "both"}
+
+
+@pytest.mark.parametrize("model", sorted(STUDY_MODELS))
+def test_the_studys_saved_scores_reproduce_on_its_own_positions(study_results, flight_results, model):
+    """The README: every pooled and per-match score matched the study's on the
+    study's own positions."""
+    assert {r["model"] for r in saved_scores(study_results)} == STUDY_MODELS
+    assert scores_agree(study_rows(study_results, flight_results), study_results, model)
+
+
+@pytest.mark.parametrize("model", ["majority", "orientation"])
+def test_the_models_without_the_net_distance_still_score_as_the_study_did(study_results, model):
+    assert scores_agree(cli.read_rows(SHIPPED_TABLE), study_results, model)
+
+
+@pytest.mark.parametrize("model", ["distance", "both"])
+def test_the_models_using_the_net_distance_no_longer_score_as_the_study_did(study_results, model):
+    """The README: 'the scores that use the net distance no longer equal the study's'."""
+    assert not scores_agree(cli.read_rows(SHIPPED_TABLE), study_results, model)
+
+
+def test_with_the_studys_own_positions_position_scored_the_readmes_count(study_results, flight_results):
+    """The README: 'With the study's own positions, 20 missing, position scored 43/90'."""
+    hit = re.search(r"With the study's own positions, (\d+) missing, position scored (\d+)/(\d+)", README.read_text(encoding="utf-8"))
+    assert hit, "the README no longer states the study's own positions' score"
+    rows = study_rows(study_results, flight_results)
+    assert sum(r.lateral_position is None for r in rows) == int(hit.group(1))
+    evaluation = classifier(PENALTY).evaluate(rows, "position")
+    assert (evaluation.pooled.correct, evaluation.pooled.total) == (int(hit.group(2)), int(hit.group(3)))
+
+
+# ----------------------------------------------------------------------------
+# tools/export_reviewed.py: one frame's footpoint
+# ----------------------------------------------------------------------------
+#
+# A synthetic camera, affine so every value can be worked by hand: court x is
+# image x / 64 and court y is 60 - image y / 16, so the near baseline is image
+# row 960 and depth is compressed four times against width, as an end camera
+# compresses it. Powers of two, so a foot placed on a bound projects onto it
+# exactly.
+
+ACROSS = 64.0
+DEEP = 16.0
+ROW_ZERO = 60.0
+METRES = [[1 / ACROSS, 0.0, 0.0], [0.0, -1 / DEEP, ROW_ZERO], [0.0, 0.0, 1.0]]
+NET_Y = CourtModel().net_y
+
+HEIGHT = 200.0
+"""A setter's box height in the synthetic frames, a near player's size at 720p."""
+WIDTH = 60.0
+SURE = 0.9
+"""A box or shoulder score well clear of every minimum."""
+SETTER_AT = (4.0, 1.5)
+"""The setter's foot in the ordinary frame: 4 m from the near team's left, 1.5 m short of the net."""
+
+
+def shifted(columns: float) -> list[list[float]]:
+    """``METRES`` for a camera whose image is moved ``columns`` px to the right."""
+    return [[1 / ACROSS, 0.0, -columns / ACROSS], [0.0, -1 / DEEP, ROW_ZERO], [0.0, 0.0, 1.0]]
+
+
+def box(
+    lateral: float, short: float, height: float = HEIGHT, width: float = WIDTH, confidence: float = SURE
+) -> list[float]:
+    """A raw.json person box whose bottom-centre stands at (lateral, short) through ``METRES``."""
+    foot_x = lateral * ACROSS
+    foot_y = (ROW_ZERO - (NET_Y - short)) * DEEP
+    return [foot_x - width / 2, foot_y - height, width, height, confidence, 0.0, 0.0]
+
+
+def shoulders(x: float, y: float, left: float = SURE, right: float = SURE) -> list[list[float]]:
+    """A study pose: shoulders first, midpoint (x, y), then two more joints."""
+    return [[x - 10, y, left], [x + 10, y, right], [x - 12, y + 40, SURE], [x + 12, y + 40, SURE]]
+
+
+def on(person: Sequence[float], dx: float = 0.0, dy: float = 0.0, **scores: float) -> list[list[float]]:
+    """A pose whose shoulder midpoint sits on the box's shoulder row, moved by (dx, dy)."""
+    x, y, w, h = person[:4]
+    return shoulders(x + w / 2 + dx, y + export_reviewed.SHOULDER_ROW * h + dy, **scores)
+
+
+def at(lateral: float, short: float):
+    return pytest.approx((lateral, short), abs=1e-9)
+
+
+@pytest.fixture
+def any_cost(monkeypatch):
+    """Lift the cost cutoff, so a refusal can only come from the filter under test."""
+    monkeypatch.setattr(export_reviewed, "MAX_COST", math.inf)
+
+
+@pytest.mark.parametrize("where", [SETTER_AT, (0.75, 6.25), (8.5, 0.25)])
+def test_a_lone_setter_box_gives_its_foot_across_and_short_of_the_net(where):
+    person = box(*where)
+    assert export_reviewed.footpoint(on(person), [person], METRES) == at(*where)
+
+
+def test_no_pose_or_no_box_gives_no_footpoint():
+    person = box(*SETTER_AT)
+    assert export_reviewed.footpoint(None, [person], METRES) is None
+    assert export_reviewed.footpoint([], [person], METRES) is None
+    assert export_reviewed.footpoint(on(person), [], METRES) is None
+
+
+def test_a_foot_projecting_to_infinity_is_skipped_not_raised():
+    person = box(*SETTER_AT)
+    horizon = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]]
+    assert export_reviewed.footpoint(on(person), [person], horizon) is None
+
+
+# The rally_0044 case, worked by hand. The setter's box: foot (256, 840) ->
+# (4.0 m, 1.5 m short), height 200, top row 640, shoulder row 640 + 47 = 687,
+# shoulder band rows 648-744. A far-side blocker's box: foot (256, 808) ->
+# 0.5 m past the net, height 190, top row 618, shoulder row 662.65, band
+# 625.6-716.8. The setter's shoulders at row 662.65 lie in both bands and on
+# the blocker's row, 24.35 px off the setter's.
+SETTER = box(4.0, 1.5)
+BLOCKER = box(4.0, -0.5, height=190.0)
+SHOULDERS_ON_THE_BLOCKER = on(BLOCKER)
+
+
+def test_the_blocker_matches_the_setters_shoulders_better_than_his_own_box(monkeypatch):
+    """Precondition of the next tests: with the net bound lifted the blocker wins."""
+    monkeypatch.setattr(export_reviewed, "MIN_NET_DISTANCE", -math.inf)
+    assert export_reviewed.footpoint(SHOULDERS_ON_THE_BLOCKER, [SETTER, BLOCKER], METRES) == at(4.0, -0.5)
+    assert export_reviewed.footpoint(SHOULDERS_ON_THE_BLOCKER, [BLOCKER, SETTER], METRES) == at(4.0, -0.5)
+
+
+@pytest.mark.parametrize("boxes", [[SETTER, BLOCKER], [BLOCKER, SETTER]])
+def test_a_far_side_box_matching_better_is_dropped_before_the_choice_so_the_setter_wins(boxes):
+    """The docstring's correction: the bounds drop a candidate before the best
+    match is chosen, so the setter's own box gives the frame."""
+    assert export_reviewed.footpoint(SHOULDERS_ON_THE_BLOCKER, boxes, METRES) == at(4.0, 1.5)
+
+
+def test_the_studys_order_would_have_lost_the_frame(monkeypatch):
+    """Choose first, then bound: the best match without bounds is the blocker,
+    whose foot lies outside the setter's half, so the frame gave nothing."""
+    monkeypatch.setattr(export_reviewed, "MIN_NET_DISTANCE", -math.inf)
+    chosen = export_reviewed.footpoint(SHOULDERS_ON_THE_BLOCKER, [SETTER, BLOCKER], METRES)
+    monkeypatch.undo()
+    lateral, short = chosen
+    within = (
+        export_reviewed.MIN_LATERAL <= lateral <= export_reviewed.MAX_LATERAL
+        and export_reviewed.MIN_NET_DISTANCE <= short <= export_reviewed.MAX_NET_DISTANCE
+    )
+    assert not within
+    assert export_reviewed.footpoint(SHOULDERS_ON_THE_BLOCKER, [SETTER, BLOCKER], METRES) is not None
+
+
+# Two in-bounds boxes that both hold a pose on either one's shoulder row: box A
+# foot (256, 840), top 640, row 687; box B foot (288, 848), 4.5 m and 2.0 m
+# short, spans columns 250-326 with the margin and band rows 656-752.
+NEAR_A = box(4.0, 1.5)
+NEAR_B = box(4.5, 2.0)
+
+
+@pytest.mark.parametrize("boxes", [[NEAR_A, NEAR_B], [NEAR_B, NEAR_A]])
+@pytest.mark.parametrize("target, expected", [(NEAR_A, (4.0, 1.5)), (NEAR_B, (4.5, 2.0))])
+def test_the_box_whose_shoulders_the_pose_sits_on_is_chosen_whatever_the_order(boxes, target, expected):
+    assert export_reviewed.footpoint(on(target), boxes, METRES) == at(*expected)
+
+
+# Two boxes the same height and top, centred 16 px either side of the pose: the
+# same geometric match, feet 3.75 m and 4.25 m across.
+LEFT_OF_POSE = (3.75, 1.5)
+RIGHT_OF_POSE = (4.25, 1.5)
+
+
+@pytest.mark.parametrize("sure_one, expected", [("left", LEFT_OF_POSE), ("right", RIGHT_OF_POSE)])
+def test_between_equal_matches_the_more_confident_box_wins(sure_one, expected):
+    left = box(*LEFT_OF_POSE, confidence=SURE if sure_one == "left" else 0.5)
+    right = box(*RIGHT_OF_POSE, confidence=SURE if sure_one == "right" else 0.5)
+    pose = on(box(4.0, 1.5))
+    assert export_reviewed.footpoint(pose, [left, right], METRES) == at(*expected)
+    assert export_reviewed.footpoint(pose, [right, left], METRES) == at(*expected)
+
+
+def test_a_box_exactly_the_minimum_height_is_a_candidate():
+    person = box(*SETTER_AT, height=export_reviewed.MIN_BOX_HEIGHT)
+    assert export_reviewed.footpoint(on(person), [person], METRES) == at(*SETTER_AT)
+
+
+def test_a_box_under_the_minimum_height_is_not(any_cost):
+    person = box(*SETTER_AT, height=export_reviewed.MIN_BOX_HEIGHT - 1)
+    assert export_reviewed.footpoint(on(person), [person], METRES) is None
+
+
+def test_a_box_exactly_the_minimum_confidence_is_a_candidate():
+    person = box(*SETTER_AT, confidence=export_reviewed.MIN_BOX_CONFIDENCE)
+    assert export_reviewed.footpoint(on(person), [person], METRES) == at(*SETTER_AT)
+
+
+def test_a_box_under_the_minimum_confidence_is_not(any_cost):
+    person = box(*SETTER_AT, confidence=export_reviewed.MIN_BOX_CONFIDENCE - 0.01)
+    assert export_reviewed.footpoint(on(person), [person], METRES) is None
+
+
+@pytest.mark.parametrize("side", [-1, 1])
+def test_shoulders_just_inside_the_horizontal_margin_are_held(side):
+    person = box(*SETTER_AT)
+    dx = side * (WIDTH / 2 + export_reviewed.BOX_MARGIN)
+    assert export_reviewed.footpoint(on(person, dx=dx), [person], METRES) == at(*SETTER_AT)
+
+
+@pytest.mark.parametrize("side", [-1, 1])
+def test_shoulders_past_the_horizontal_margin_are_not(any_cost, side):
+    person = box(*SETTER_AT)
+    dx = side * (WIDTH / 2 + export_reviewed.BOX_MARGIN + 1)
+    assert export_reviewed.footpoint(on(person, dx=dx), [person], METRES) is None
+
+
+def at_row(person: Sequence[float], fraction: float, step: float = 0.0) -> list[list[float]]:
+    """A pose centred across the box, ``fraction`` of its height below its top, plus ``step`` rows."""
+    x, y, w, h = person[:4]
+    return shoulders(x + w / 2, y + fraction * h + step)
+
+
+@pytest.mark.parametrize("edge", [0, 1])
+def test_shoulders_on_either_edge_of_the_shoulder_band_are_held(edge):
+    person = box(*SETTER_AT)
+    pose = at_row(person, export_reviewed.SHOULDER_BAND[edge])
+    assert export_reviewed.footpoint(pose, [person], METRES) == at(*SETTER_AT)
+
+
+@pytest.mark.parametrize("edge, step", [(0, -1), (1, 1)])
+def test_shoulders_outside_the_shoulder_band_are_not(any_cost, edge, step):
+    person = box(*SETTER_AT)
+    pose = at_row(person, export_reviewed.SHOULDER_BAND[edge], step)
+    assert export_reviewed.footpoint(pose, [person], METRES) is None
+
+
+def bounds() -> list[tuple[float, float]]:
+    e = export_reviewed
+    return [
+        (e.MIN_LATERAL, SETTER_AT[1]), (e.MAX_LATERAL, SETTER_AT[1]),
+        (SETTER_AT[0], e.MIN_NET_DISTANCE), (SETTER_AT[0], e.MAX_NET_DISTANCE),
+    ]
+
+
+@pytest.mark.parametrize("index", range(4))
+def test_a_foot_on_a_court_bound_is_held(index):
+    where = bounds()[index]
+    person = box(*where)
+    assert export_reviewed.footpoint(on(person), [person], METRES) == at(*where)
+
+
+# One pixel past each bound, outward: across 1/64 m, in depth 1/16 m.
+OUTWARD = [(-1 / ACROSS, 0.0), (1 / ACROSS, 0.0), (0.0, -1 / DEEP), (0.0, 1 / DEEP)]
+
+
+@pytest.mark.parametrize("index", range(4))
+def test_a_foot_past_a_court_bound_is_dropped(any_cost, index):
+    lateral, short = bounds()[index]
+    step_across, step_short = OUTWARD[index]
+    person = box(lateral + step_across, short + step_short)
+    assert export_reviewed.footpoint(on(person), [person], METRES) is None
+
+
+def test_a_far_side_foot_is_dropped_even_alone(any_cost):
+    person = box(4.0, -0.5)
+    assert export_reviewed.footpoint(on(person), [person], METRES) is None
+
+
+# Shoulders a pixel inside the margin's corner and the band's foot: a
+# candidate, but about as poor a match as a box can hold.
+def worst_pose(person: Sequence[float]) -> list[list[float]]:
+    x, y, w, h = person[:4]
+    return shoulders(x + w + export_reviewed.BOX_MARGIN - 1, y + export_reviewed.SHOULDER_BAND[1] * h - 1)
+
+
+def test_a_candidate_matching_too_poorly_is_refused_by_the_cost_cutoff():
+    person = box(*SETTER_AT)
+    assert export_reviewed.footpoint(worst_pose(person), [person], METRES) is None
+
+
+def test_that_refusal_is_the_cost_cutoff_s(any_cost):
+    person = box(*SETTER_AT)
+    assert export_reviewed.footpoint(worst_pose(person), [person], METRES) == at(*SETTER_AT)
+
+
+@pytest.mark.parametrize("which", ["left", "right"])
+def test_a_shoulder_scoring_exactly_the_minimum_is_used(which):
+    person = box(*SETTER_AT)
+    pose = on(person, **{which: export_reviewed.MIN_SHOULDER_SCORE})
+    assert export_reviewed.footpoint(pose, [person], METRES) == at(*SETTER_AT)
+
+
+@pytest.mark.parametrize("which", ["left", "right"])
+def test_either_shoulder_scoring_under_the_minimum_loses_the_frame(which):
+    person = box(*SETTER_AT)
+    pose = on(person, **{which: export_reviewed.MIN_SHOULDER_SCORE - 0.01})
+    assert export_reviewed.footpoint(pose, [person], METRES) is None
+
+
+# ----------------------------------------------------------------------------
+# tools/export_reviewed.py: the setter's position over the window
+# ----------------------------------------------------------------------------
+
+CONTACT = 200
+POSE_FRAMES = 30
+"""The length of a synthetic pose file; its last entry is frame -1."""
+WINDOW = range(export_reviewed.WINDOW_START, export_reviewed.WINDOW_END + 1)
+
+
+@pytest.fixture
+def export_root(tmp_path, monkeypatch) -> Path:
+    """Point every path the tool reads or writes under a temporary root."""
+    for name, relative in [
+        ("STUDY", "study/measurements.csv"),
+        ("METADATA", "study/metadata.json"),
+        ("REVIEW", "review/review.csv"),
+        ("POSES", "poses"),
+        ("DERIVED", "derived"),
+        ("TABLE", "corpus/reviewed_features.csv"),
+    ]:
+        path = tmp_path / relative
+        (path if name in ("POSES", "DERIVED") else path.parent).mkdir(parents=True, exist_ok=True)
+        monkeypatch.setattr(export_reviewed, name, path)
     monkeypatch.setattr(export_reviewed, "ROOT", tmp_path)
-    monkeypatch.setattr(export_reviewed, "STUDY", study_results / "measurements.csv")
-    monkeypatch.setattr(export_reviewed, "FLIGHT", flight_results)
-    monkeypatch.setattr(export_reviewed, "TABLE", tmp_path / "out.csv")
+    return tmp_path
+
+
+STUDY_NAME = "study/measurements.csv"
+METADATA_NAME = "study/metadata.json"
+REVIEW_NAME = "review/review.csv"
+TABLE_NAME = "corpus/reviewed_features.csv"
+
+
+def pose_list(poses: dict[int, object]) -> list[object]:
+    """A pose file's entries, ``poses`` keyed by frame offset from the contact."""
+    entries: list[object] = [None] * POSE_FRAMES
+    for offset, pose in poses.items():
+        entries[POSE_FRAMES + offset] = pose
+    return entries
+
+
+def write_frames(
+    clip: str,
+    review_id: str,
+    feet: dict[int, tuple[float, float]],
+    contact: int = CONTACT,
+    yolo: Optional[dict[int, object]] = None,
+    retry: Optional[dict[int, object]] = None,
+) -> None:
+    """The setter's box at each offset in ``feet``, and his pose on it from YOLO
+    unless ``yolo`` and ``retry`` say otherwise."""
+    people = {str(contact + o): [box(*where)] for o, where in feet.items()}
+    if yolo is None and retry is None:
+        yolo = {o: on(box(*where)) for o, where in feet.items()}
+    raw = export_reviewed.DERIVED / clip / "raw.json"
+    raw.parent.mkdir(parents=True, exist_ok=True)
+    raw.write_text(json.dumps({"people": people}))
+    (export_reviewed.POSES / f"{review_id}-yolo.json").write_text(json.dumps(pose_list(yolo or {})))
+    (export_reviewed.POSES / f"{review_id}-retry.json").write_text(
+        json.dumps({"points": pose_list(retry or {}), "frames": []})
+    )
+
+
+def position(clip: str = "m/rally_0001", review_id: str = "L01", contact: Optional[int] = CONTACT):
+    return export_reviewed.setter_position(clip, review_id, contact, METRES)
+
+
+def test_a_pose_file_s_last_entry_is_the_frame_before_the_contact():
+    entries = ["a", "b", "c"]
+    assert export_reviewed._pose_at(entries, -1) == "c"
+    assert export_reviewed._pose_at(entries, -3) == "a"
+    assert export_reviewed._pose_at(entries, -4) is None
+    assert export_reviewed._pose_at(entries, 0) is None
+
+
+def test_the_setter_standing_still_through_the_window_is_his_position(export_root):
+    write_frames("m/rally_0001", "L01", {o: SETTER_AT for o in WINDOW})
+    assert position() == at(*SETTER_AT)
+
+
+def test_the_position_is_the_per_axis_median_of_the_footpoints(export_root):
+    """(1, 1), (2, 5), (9, 3): the medians (2, 3) are no single footpoint."""
+    write_frames("m/rally_0001", "L01", {-17: (1.0, 1.0), -14: (2.0, 5.0), -10: (9.0, 3.0)})
+    assert position() == at(2.0, 3.0)
+
+
+def test_an_even_count_of_footpoints_takes_the_mean_of_the_middle_two(export_root):
+    write_frames("m/rally_0001", "L01", {-17: (1.0, 1.0), -15: (2.0, 5.0), -12: (9.0, 3.0), -10: (3.0, 4.0)})
+    assert position() == at(2.5, 3.5)
+
+
+def frames_at(offsets) -> dict[int, tuple[float, float]]:
+    return {o: SETTER_AT for o in offsets}
+
+
+def test_min_footpoints_frames_are_enough(export_root):
+    offsets = list(WINDOW)[: export_reviewed.MIN_FOOTPOINTS]
+    write_frames("m/rally_0001", "L01", frames_at(offsets))
+    assert position() == at(*SETTER_AT)
+
+
+def test_one_footpoint_fewer_is_no_position(export_root):
+    offsets = list(WINDOW)[: export_reviewed.MIN_FOOTPOINTS - 1]
+    write_frames("m/rally_0001", "L01", frames_at(offsets))
+    assert position() is None
+
+
+@pytest.mark.parametrize("end, outside", [(export_reviewed.WINDOW_START, -1), (export_reviewed.WINDOW_END, 1)])
+def test_each_end_of_the_window_counts_and_the_frame_beyond_it_does_not(export_root, end, outside):
+    """The other frames given are the two inside next to the end, so the end
+    frame is the one that makes MIN_FOOTPOINTS."""
+    inner = [end - 2 * outside, end - outside]
+    assert export_reviewed.MIN_FOOTPOINTS == len(inner) + 1
+    write_frames("m/rally_0001", "L01", frames_at(inner + [end]))
+    assert position() == at(*SETTER_AT)
+    write_frames("m/rally_0001", "L01", frames_at(inner + [end + outside]))
+    assert position() is None
+
+
+def test_the_boxes_are_read_at_the_contact_plus_the_offset(export_root):
+    """Boxes and poses on every other frame: one frame out of step, no pose
+    has a box."""
+    write_frames("m/rally_0001", "L01", frames_at(list(WINDOW)[::2]))
+    assert position() == at(*SETTER_AT)
+    assert position(contact=CONTACT - 1) is None
+
+
+@pytest.mark.parametrize("absent", [None, []])
+def test_where_yolo_has_no_pose_the_retry_s_is_used(export_root, absent):
+    offsets = list(WINDOW)[:3]
+    pose = on(box(*SETTER_AT))
+    write_frames("m/rally_0001", "L01", frames_at(offsets), yolo={o: absent for o in offsets}, retry={o: pose for o in offsets})
+    assert position() == at(*SETTER_AT)
+
+
+def test_where_yolo_has_a_pose_the_retry_is_not_read(export_root):
+    """'its MediaPipe retry where YOLO has none': a YOLO pose with a weak
+    shoulder loses the frame even when the retry has a good one."""
+    offsets = list(WINDOW)[:3]
+    good = on(box(*SETTER_AT))
+    weak = on(box(*SETTER_AT), left=export_reviewed.MIN_SHOULDER_SCORE / 2)
+    write_frames("m/rally_0001", "L01", frames_at(offsets), yolo={o: weak for o in offsets}, retry={o: good for o in offsets})
+    assert position() is None
+
+
+def test_yolo_s_pose_wins_over_the_retry_s_where_both_have_one(export_root):
+    """The retry's pose sits on another candidate; YOLO's on the setter."""
+    offsets = list(WINDOW)[:3]
+    other = (4.5, 2.0)
+    people = {str(CONTACT + o): [box(*SETTER_AT), box(*other)] for o in offsets}
+    write_frames("m/rally_0001", "L01", {}, yolo={o: on(box(*SETTER_AT)) for o in offsets}, retry={o: on(box(*other)) for o in offsets})
+    (export_reviewed.DERIVED / "m/rally_0001" / "raw.json").write_text(json.dumps({"people": people}))
+    assert position() == at(*SETTER_AT)
+
+
+@pytest.mark.parametrize("missing", ["raw", "yolo", "retry"])
+def test_a_missing_file_is_no_position(export_root, missing):
+    write_frames("m/rally_0001", "L01", frames_at(WINDOW))
+    path = {
+        "raw": export_reviewed.DERIVED / "m/rally_0001" / "raw.json",
+        "yolo": export_reviewed.POSES / "L01-yolo.json",
+        "retry": export_reviewed.POSES / "L01-retry.json",
+    }[missing]
+    path.unlink()
+    assert position() is None
+
+
+def test_no_reviewed_contact_is_no_position(export_root):
+    write_frames("m/rally_0001", "L01", frames_at(WINDOW))
+    assert position(contact=None) is None
+
+
+# ----------------------------------------------------------------------------
+# tools/export_reviewed.py: a match's transform
+# ----------------------------------------------------------------------------
+
+
+def write_calibration(match: str, rally: str, transform: Optional[list[list[float]]]) -> None:
+    path = export_reviewed.DERIVED / match / rally / "dataset.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"calibration": None if transform is None else {"transform": transform}}))
+
+
+SPREAD = 3.0
+"""The medoid's shift from the first clip's camera, in pixels."""
+
+
+def drifting_match(match: str, last_shift: float) -> None:
+    """Three calibrated clips with cameras shifted 0, SPREAD and ``last_shift``
+    px: the median corners are the middle clip's, which drifts 0 from them, and
+    the last clip drifts ``last_shift - SPREAD``."""
+    write_calibration(match, "rally_0001", shifted(0.0))
+    write_calibration(match, "rally_0002", shifted(SPREAD))
+    write_calibration(match, "rally_0003", shifted(last_shift))
+
+
+def test_a_fixed_camera_lends_its_medoid_clip_s_transform(export_root):
+    drifting_match("m", SPREAD + export_reviewed.MAX_CAMERA_DRIFT)
+    assert export_reviewed.match_transform("m") == ("rally_0002", shifted(SPREAD))
+
+
+def test_one_clip_drifting_past_the_limit_lends_nothing(export_root):
+    drifting_match("m", SPREAD + export_reviewed.MAX_CAMERA_DRIFT + 1)
+    assert export_reviewed.match_transform("m") is None
+
+
+def test_uncalibrated_and_singular_clips_neither_lend_nor_count(export_root):
+    drifting_match("m", SPREAD + export_reviewed.MAX_CAMERA_DRIFT)
+    write_calibration("m", "rally_0004", None)
+    write_calibration("m", "rally_0005", [[0.0] * 3, [0.0] * 3, [0.0] * 3])
+    assert export_reviewed.match_transform("m") == ("rally_0002", shifted(SPREAD))
+
+
+def test_a_match_with_no_calibrated_clip_lends_nothing(export_root):
+    write_calibration("m", "rally_0001", None)
+    assert export_reviewed.match_transform("m") is None
+    assert export_reviewed.match_transform("no-such-match") is None
+
+
+@pytest.mark.parametrize("first_shift, second_shift", [(SPREAD, 0.0), (0.0, SPREAD)])
+def test_a_medoid_tie_goes_to_the_first_clip_in_name_order(export_root, first_shift, second_shift):
+    """Two clips: the median lies halfway, both drift alike, and the docstring
+    says the first clip in name order lends, whichever camera it has."""
+    write_calibration("m", "rally_0002", shifted(second_shift))
+    write_calibration("m", "rally_0001", shifted(first_shift))
+    assert export_reviewed.match_transform("m") == ("rally_0001", shifted(first_shift))
+
+
+def test_one_calibrated_clip_is_its_own_medoid(export_root):
+    write_calibration("m", "rally_0007", shifted(40.0))
+    assert export_reviewed.match_transform("m") == ("rally_0007", shifted(40.0))
+
+
+# ----------------------------------------------------------------------------
+# tools/export_reviewed.py: the table
+# ----------------------------------------------------------------------------
+
+MEASUREMENT_COLUMNS = ("id", "clip", "match", "direction", "ms", "source", "distance_m", "angle_deg")
+CUT, SRC = export_reviewed.CUTOFF_MS, export_reviewed.SOURCE
+
+
+def measurement(
+    id_: str, clip: str, direction: str = MIDDLE, ms: str = CUT, source: str = SRC,
+    distance: str = "99", angle: str = "10",
+) -> dict[str, str]:
+    return {
+        "id": id_, "clip": clip, "match": "STUDY NAME", "direction": direction,
+        "ms": ms, "source": source, "distance_m": distance, "angle_deg": angle,
+    }
+
+
+def write_study(
+    rows: Sequence[dict[str, str]],
+    transforms: Optional[dict[str, Optional[list[list[float]]]]] = None,
+    contacts: Optional[dict[str, int]] = None,
+) -> None:
+    """The study's measurements, metadata and review. Every clip gets ``METRES``
+    and ``CONTACT`` unless told otherwise; a transform of None writes H null, and
+    a clip left out of ``transforms`` or ``contacts`` given as such is absent."""
+    with export_reviewed.STUDY.open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=MEASUREMENT_COLUMNS)
+        writer.writeheader()
+        writer.writerows(rows)
+    clips = sorted({r["clip"] for r in rows})
+    ids = {r["clip"]: r["id"] for r in rows}
+    transforms = {c: METRES for c in clips} if transforms is None else transforms
+    contacts = {c: CONTACT for c in clips} if contacts is None else contacts
+    export_reviewed.METADATA.write_text(json.dumps([
+        {"id": ids.get(c, "?"), "clip": c, "H": h, "distance": 0, "valid": []} for c, h in transforms.items()
+    ]))
+    with export_reviewed.REVIEW.open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=("id", "match", "clip_id", "frame", "decision"))
+        writer.writeheader()
+        for c, frame in contacts.items():
+            writer.writerow({"id": ids.get(c, "?"), "match": "STUDY NAME", "clip_id": c, "frame": frame, "decision": "?"})
+
+
+def read_table(path: Path) -> list[dict[str, str]]:
+    with path.open(newline="") as handle:
+        return list(csv.DictReader(handle))
+
+
+def exported(path: Path) -> dict[str, dict[str, str]]:
+    return {r["clip_id"]: r for r in read_table(path)}
+
+
+def test_the_columns_in_order():
+    assert export_reviewed.COLUMNS == (
+        "clip_id", "match_id", "review_id", "direction", "net_distance", "lateral_position",
+        "position_source", "shoulder_angle", "contact_frame",
+    )
+
+
+def test_a_measured_position_is_written_net_distance_then_lateral_from_the_clip_s_own_transform(export_root, capsys):
+    write_study([measurement("L01", "m/rally_0001", LEFT, angle="-20.5")])
+    write_frames("m/rally_0001", "L01", frames_at(WINDOW))
+    assert export_reviewed.main() == 0
+    written = read_table(export_reviewed.TABLE)
+    assert written == [{
+        "clip_id": "m/rally_0001", "match_id": "m", "review_id": "L01", "direction": LEFT,
+        "net_distance": "1.500", "lateral_position": "4.000", "position_source": "own",
+        "shoulder_angle": "-20.5", "contact_frame": str(CONTACT),
+    }]
+    assert f"wrote 1 row(s) to {TABLE_NAME}" in capsys.readouterr().out
+
+
+def test_the_study_s_own_net_distance_is_not_written(export_root):
+    """The net distance is measured here; the study's distance_m, even one that
+    is not a number, reaches nothing."""
+    write_study([measurement("L01", "m/rally_0001", distance="n/a")])
+    write_frames("m/rally_0001", "L01", frames_at(WINDOW))
+    assert export_reviewed.main() == 0
+    assert exported(export_reviewed.TABLE)["m/rally_0001"]["net_distance"] == "1.500"
+
+
+def test_only_the_primary_cutoff_and_estimator_are_exported(export_root):
+    write_study([
+        measurement("L01", "m/rally_0002", angle="1"),
+        measurement("L01", "m/rally_0002", ms="300", angle="9"),
+        measurement("L01", "m/rally_0002", source="mp", angle="8"),
+        measurement("R01", "m/rally_0001", RIGHT, angle="45"),
+    ])
+    assert export_reviewed.main() == 0
+    assert [(r["clip_id"], r["shoulder_angle"]) for r in read_table(export_reviewed.TABLE)] == [
+        ("m/rally_0001", "45"), ("m/rally_0002", "1"),
+    ]
+
+
+def test_rows_are_sorted_by_clip_and_take_the_match_from_it(export_root):
+    write_study([measurement("M02", "zz/rally_0001"), measurement("M01", "aa/rally_0010"), measurement("M03", "aa/rally_0002")])
     export_reviewed.main()
+    assert [(r["clip_id"], r["match_id"]) for r in read_table(export_reviewed.TABLE)] == [
+        ("aa/rally_0002", "aa"), ("aa/rally_0010", "aa"), ("zz/rally_0001", "zz"),
+    ]
+
+
+@pytest.mark.parametrize("cell", ["", "nan", "inf", "-inf", "NaN"])
+def test_a_missing_or_non_finite_angle_is_an_empty_cell(export_root, cell):
+    write_study([measurement("L01", "m/rally_0001", angle=cell)])
+    export_reviewed.main()
+    assert exported(export_reviewed.TABLE)["m/rally_0001"]["shoulder_angle"] == ""
+
+
+def test_the_contact_frame_column_carries_each_clip_s_review_frame(export_root):
+    """The docstring: ``contact_frame`` is the review's set contact frame for the
+    clip, empty when the review has none. Each clip gets a different frame, so a
+    column filled from the wrong clip, or a constant, is told apart; the clip with
+    no review row has no position either, so its empty cell is not a missing
+    position read back."""
+    write_study(
+        [measurement("L01", "m/rally_0001"), measurement("M01", "m/rally_0002"), measurement("R01", "m/rally_0003")],
+        contacts={"m/rally_0002": CONTACT + 7, "m/rally_0001": CONTACT},
+    )
+    write_frames("m/rally_0001", "L01", frames_at(WINDOW))
+    assert export_reviewed.main() == 0
+    written = exported(export_reviewed.TABLE)
+    assert {clip: r["contact_frame"] for clip, r in written.items()} == {
+        "m/rally_0001": str(CONTACT), "m/rally_0002": str(CONTACT + 7), "m/rally_0003": "",
+    }
+
+
+def test_a_review_row_for_a_clip_outside_the_study_adds_no_row(export_root):
+    write_study([measurement("L01", "m/rally_0001")], contacts={"m/rally_0001": CONTACT, "m/rally_0099": CONTACT + 1})
+    assert export_reviewed.main() == 0
+    assert [r["clip_id"] for r in read_table(export_reviewed.TABLE)] == ["m/rally_0001"]
+
+
+def test_every_shipped_row_carries_a_whole_contact_frame():
+    """All 90 reviewed sets were watched at a contact frame, so none is empty."""
+    frames = [r["contact_frame"] for r in shipped_records()]
+    assert len(frames) == SHIPPED_ROWS
+    assert all(re.fullmatch(r"\d+", f) for f in frames), frames
+
+
+def test_the_module_docstring_says_what_the_contact_frame_is_and_what_it_is_not():
+    """NFR-R7, and the caveat the evaluation leans on: the frame shares FR-3's
+    ball detections, so it is not an independent reference."""
+    doc = " ".join(export_reviewed.__doc__.split())
+    assert "``contact_frame`` is the review's set contact frame" in doc
+    assert "not a fully independent reference" in doc
+
+
+def test_the_export_writes_finite_numbers_as_written():
+    assert export_reviewed.number("1.500") == "1.500"
+    assert export_reviewed.number("-0") == "-0"
+    assert export_reviewed.number("nan") == ""
+
+
+# A fixed-camera match "fix" with a calibrated clip rally_0009 lending METRES;
+# a moving-camera match "moving" lending nothing.
+def lending_matches() -> None:
+    write_calibration("fix", "rally_0009", METRES)
+    drifting_match("moving", SPREAD + export_reviewed.MAX_CAMERA_DRIFT + 1)
+
+
+@pytest.mark.parametrize("in_metadata", [True, False])
+def test_a_clip_without_its_own_transform_takes_its_fixed_match_s(export_root, in_metadata):
+    lending_matches()
+    write_study(
+        [measurement("L01", "fix/rally_0001")],
+        transforms={"fix/rally_0001": None} if in_metadata else {},
+    )
+    write_frames("fix/rally_0001", "L01", frames_at(WINDOW))
+    assert export_reviewed.main() == 0
+    written = exported(export_reviewed.TABLE)["fix/rally_0001"]
+    assert (written["net_distance"], written["lateral_position"], written["position_source"]) == (
+        "1.500", "4.000", "match rally_0009",
+    )
+
+
+def test_a_clip_s_own_transform_wins_over_its_match_s(export_root):
+    """The clip's own camera is one metre (64 px) to the right of the lent one,
+    so its own transform reads the same box one metre further left."""
+    lending_matches()
+    write_study([measurement("L01", "fix/rally_0001")], transforms={"fix/rally_0001": shifted(ACROSS)})
+    write_frames("fix/rally_0001", "L01", frames_at(WINDOW))
+    export_reviewed.main()
+    written = exported(export_reviewed.TABLE)["fix/rally_0001"]
+    assert (written["lateral_position"], written["position_source"]) == ("3.000", "own")
+
+
+def test_a_clip_without_a_transform_in_a_moving_match_is_missing(export_root):
+    lending_matches()
+    write_study([measurement("L01", "moving/rally_0001")], transforms={"moving/rally_0001": None})
+    write_frames("moving/rally_0001", "L01", frames_at(WINDOW))
+    export_reviewed.main()
+    written = exported(export_reviewed.TABLE)["moving/rally_0001"]
+    assert (written["net_distance"], written["lateral_position"], written["position_source"]) == ("", "", "missing")
+
+
+def test_a_lent_transform_with_too_few_footpoints_is_missing_not_match(export_root):
+    lending_matches()
+    write_study([measurement("L01", "fix/rally_0001")], transforms={"fix/rally_0001": None})
+    write_frames("fix/rally_0001", "L01", frames_at(list(WINDOW)[: export_reviewed.MIN_FOOTPOINTS - 1]))
+    export_reviewed.main()
+    assert exported(export_reviewed.TABLE)["fix/rally_0001"]["position_source"] == "missing"
+
+
+def test_a_clip_with_no_reviewed_contact_or_no_poses_is_missing(export_root):
+    write_study(
+        [measurement("L01", "m/rally_0001"), measurement("L02", "m/rally_0002")],
+        contacts={"m/rally_0002": CONTACT},
+    )
+    write_frames("m/rally_0001", "L01", frames_at(WINDOW))
+    export_reviewed.main()
+    written = exported(export_reviewed.TABLE)
+    assert written["m/rally_0001"]["position_source"] == "missing"
+    assert written["m/rally_0002"]["position_source"] == "missing"
+    assert written["m/rally_0002"]["net_distance"] == ""
+
+
+def test_the_exported_table_reads_back_into_the_stage(export_root):
+    write_study([measurement("L01", "m/rally_0001", LEFT, angle=""), measurement("M01", "m/rally_0002", angle="30")])
+    write_frames("m/rally_0001", "L01", frames_at(WINDOW))
+    export_reviewed.main()
+    assert cli.read_rows(export_reviewed.TABLE) == [
+        FeatureRow("m/rally_0001", "m", LEFT, 1.5, None, 4.0),
+        FeatureRow("m/rally_0002", "m", MIDDLE, None, 30.0, None),
+    ]
+
+
+def test_the_export_overwrites_an_existing_table(export_root):
+    export_reviewed.TABLE.write_text("stale\n")
+    write_study([measurement("L01", "m/rally_0001")])
+    export_reviewed.main()
+    assert "stale" not in export_reviewed.TABLE.read_text()
+
+
+PREVIOUS = "the previous table\n"
+
+
+def refused(capsys) -> str:
+    """Run the export expecting a refusal; return what it printed."""
+    assert export_reviewed.main() == 1
+    printed = capsys.readouterr().out
+    assert "wrote" not in printed
+    assert export_reviewed.TABLE.read_text() == PREVIOUS
+    return printed
+
+
+def test_an_angle_that_is_not_a_number_is_refused_naming_the_study_and_leaving_the_table(export_root, capsys):
+    """The bad row sorts last, so a tool writing as it read would already have
+    truncated the table."""
+    export_reviewed.TABLE.write_text(PREVIOUS)
+    write_study([measurement("L01", "a/rally_0001"), measurement("M01", "z/rally_0009", angle="north")])
+    printed = refused(capsys)
+    assert f"error: {STUDY_NAME} holds a cell that is not a number:" in printed
+    assert "north" in printed
+
+
+def test_a_bad_cell_outside_the_cutoff_does_not_stop_the_export(export_root):
+    write_study([measurement("L01", "m/rally_0001"), measurement("L01", "m/rally_0001", ms="300", angle="n/a")])
+    assert export_reviewed.main() == 0
+    assert len(read_table(export_reviewed.TABLE)) == 1
+
+
+@pytest.mark.parametrize("content", [None, "not json", json.dumps([{"clip": "m/rally_0001"}]), json.dumps({"m": 1})])
+def test_unreadable_metadata_is_refused_naming_it_and_leaving_the_table(export_root, capsys, content):
+    export_reviewed.TABLE.write_text(PREVIOUS)
+    write_study([measurement("L01", "m/rally_0001")])
+    if content is None:
+        export_reviewed.METADATA.unlink()
+    else:
+        export_reviewed.METADATA.write_text(content)
+    assert f"error: {METADATA_NAME} cannot be read:" in refused(capsys)
+
+
+@pytest.mark.parametrize("frame", ["two hundred", "200.5", ""])
+def test_a_review_frame_that_is_not_a_whole_number_is_refused_naming_the_review(export_root, capsys, frame):
+    export_reviewed.TABLE.write_text(PREVIOUS)
+    write_study([measurement("L01", "m/rally_0001")])
+    export_reviewed.REVIEW.write_text(f"id,clip_id,frame\nL01,m/rally_0001,{frame}\n")
+    assert f"error: {REVIEW_NAME} cannot be read:" in refused(capsys)
+
+
+def test_a_missing_review_is_refused_naming_it(export_root, capsys):
+    export_reviewed.TABLE.write_text(PREVIOUS)
+    write_study([measurement("L01", "m/rally_0001")])
+    export_reviewed.REVIEW.unlink()
+    assert f"error: {REVIEW_NAME} cannot be read:" in refused(capsys)
+
+
+@pytest.mark.parametrize("column", ["clip_id", "frame"])
+def test_a_review_without_a_column_is_refused_naming_the_review_and_the_column(export_root, capsys, column):
+    export_reviewed.TABLE.write_text(PREVIOUS)
+    write_study([measurement("L01", "m/rally_0001")])
+    kept = [c for c in ("id", "clip_id", "frame") if c != column]
+    values = {"id": "L01", "clip_id": "m/rally_0001", "frame": str(CONTACT)}
+    export_reviewed.REVIEW.write_text(",".join(kept) + "\n" + ",".join(values[c] for c in kept) + "\n")
+    printed = refused(capsys)
+    assert f"error: {REVIEW_NAME} cannot be read:" in printed
+    assert repr(column) in printed
+
+
+def test_a_missing_study_file_is_refused_naming_it(export_root, capsys):
+    export_reviewed.TABLE.write_text(PREVIOUS)
+    write_study([measurement("L01", "m/rally_0001")])
+    export_reviewed.STUDY.unlink()
+    assert f"error: {STUDY_NAME} cannot be read:" in refused(capsys)
+
+
+def write_study_without(column: str, rows: Sequence[dict[str, str]]) -> None:
+    """Write the study with every other file in place, then drop one column."""
+    write_study(rows)
+    kept = [c for c in MEASUREMENT_COLUMNS if c != column]
+    with export_reviewed.STUDY.open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=kept, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+@pytest.mark.parametrize("column", ["ms", "source", "clip", "id", "direction", "angle_deg"])
+def test_a_study_without_a_column_it_reads_is_refused_naming_the_study_and_the_column(export_root, capsys, column):
+    export_reviewed.TABLE.write_text(PREVIOUS)
+    write_study_without(column, [measurement("L01", "m/rally_0001")])
+    printed = refused(capsys)
+    assert f"error: {STUDY_NAME} cannot be read:" in printed
+    assert repr(column) in printed
+
+
+def test_a_study_without_the_distance_column_is_still_exported(export_root):
+    """The study's distance_m is no longer read, so its absence refuses nothing."""
+    write_study_without("distance_m", [measurement("L01", "m/rally_0001")])
+    assert export_reviewed.main() == 0
+
+
+def test_a_column_missing_only_matters_once_a_row_is_kept(export_root):
+    """No row at the cutoff: nothing reads the angle, so a study without it
+    writes an empty table rather than refusing."""
+    write_study_without("angle_deg", [measurement("L01", "m/rally_0001", ms="300")])
+    assert export_reviewed.main() == 0
+    assert read_table(export_reviewed.TABLE) == []
+
+
+# Each JSON file the position reads, the bad contents it is given, and the
+# path the message names relative to the root.
+POSITION_FILES = {
+    "raw": ("derived/m/rally_0001/raw.json", "people"),
+    "yolo": ("poses/L01-yolo.json", None),
+    "retry": ("poses/L01-retry.json", "points"),
+}
+
+
+def bad_json_cases():
+    for name, (_, key) in POSITION_FILES.items():
+        yield name, "not json"
+        if key is not None:
+            yield name, json.dumps({"other": []})
+            yield name, json.dumps([1, 2])
+
+
+@pytest.mark.parametrize("name, content", list(bad_json_cases()))
+def test_a_malformed_position_file_is_refused_naming_it(export_root, capsys, name, content):
+    export_reviewed.TABLE.write_text(PREVIOUS)
+    write_study([measurement("L01", "m/rally_0001")])
+    write_frames("m/rally_0001", "L01", frames_at(WINDOW))
+    relative, _ = POSITION_FILES[name]
+    (export_root / relative).write_text(content)
+    printed = refused(capsys)
+    assert f"error: {relative} cannot be read:" in printed
+    for other, (path, _) in POSITION_FILES.items():
+        if other != name:
+            assert path not in printed
+
+
+@pytest.mark.parametrize("content", ["not json", json.dumps({"calibration": {"confidence": 0.8}})])
+def test_a_malformed_dataset_file_in_a_match_is_refused_naming_it(export_root, capsys, content):
+    """A lending match's dataset.json that will not parse, or a calibration
+    without its transform, is named rather than skipped."""
+    export_reviewed.TABLE.write_text(PREVIOUS)
+    write_calibration("m", "rally_0009", METRES)
+    bad = export_reviewed.DERIVED / "m" / "rally_0005" / "dataset.json"
+    bad.parent.mkdir(parents=True)
+    bad.write_text(content)
+    write_study([measurement("L01", "m/rally_0001")])
+    printed = refused(capsys)
+    assert "error: derived/m/rally_0005/dataset.json cannot be read:" in printed
+    assert "rally_0009" not in printed
+
+
+def test_a_dataset_file_holding_a_list_is_refused_as_not_a_json_object(export_root, capsys):
+    export_reviewed.TABLE.write_text(PREVIOUS)
+    write_calibration("m", "rally_0009", METRES)
+    bad = export_reviewed.DERIVED / "m" / "rally_0005" / "dataset.json"
+    bad.parent.mkdir(parents=True)
+    bad.write_text(json.dumps([{"calibration": {"transform": METRES}}]))
+    write_study([measurement("L01", "m/rally_0001")])
+    printed = refused(capsys)
+    assert "error: derived/m/rally_0005/dataset.json cannot be read: not a JSON object" in printed
+    assert "rally_0009" not in printed
+
+
+# ----------------------------------------------------------------------------
+# tools/export_reviewed.py against the study's files
+# ----------------------------------------------------------------------------
+
+
+@pytest.fixture
+def study_files(study_results) -> None:
+    """The study's metadata, review, poses and the corpus's derived files, all
+    gitignored; absent on a fresh clone."""
+    e = export_reviewed
+    if not (e.METADATA.exists() and e.REVIEW.exists() and e.POSES.is_dir() and e.DERIVED.is_dir()):
+        pytest.skip("the study's metadata, review, poses or derived files are not in this working copy")
+
+
+def test_the_shipped_table_is_what_the_export_writes(study_files, tmp_path, monkeypatch):
+    monkeypatch.setattr(export_reviewed, "ROOT", tmp_path)
+    monkeypatch.setattr(export_reviewed, "TABLE", tmp_path / "out.csv")
+    assert export_reviewed.main() == 0
     assert (tmp_path / "out.csv").read_text() == SHIPPED_TABLE.read_text()
+
+
+# The docstring: "Bounds first leaves 67 of the study's 70 positions identical
+# and 3 within 0.074 m, and adds 3", against the flight-90 study's positions.
+STUDY_POSITIONS, STUDY_IDENTICAL, STUDY_MOVED, STUDY_MOVED_AT_MOST, ORDER_ADDS = 70, 67, 3, 0.074, 3
+WRITTEN_TO = 0.0005
+"""Half the last place the table writes, so two values written alike are identical."""
+
+
+def test_the_correction_keeps_the_studys_positions_and_adds_three(study_files, flight_results):
+    with flight_results.open(newline="") as handle:
+        flight = {r["clip"]: r for r in csv.DictReader(handle) if r["ms"] == export_reviewed.CUTOFF_MS}
+    had = [r for r in shipped_records() if flight[r["clip_id"]]["court_x"] != ""]
+    assert len(had) == STUDY_POSITIONS
+    moved = [
+        max(
+            abs(float(r["lateral_position"]) - float(flight[r["clip_id"]]["court_x"])),
+            abs(float(r["net_distance"]) - float(flight[r["clip_id"]]["net_distance"])),
+        )
+        for r in had
+    ]
+    assert sum(m < WRITTEN_TO for m in moved) == STUDY_IDENTICAL
+    assert sum(m >= WRITTEN_TO for m in moved) == STUDY_MOVED
+    assert max(moved) <= STUDY_MOVED_AT_MOST + WRITTEN_TO
+    added = [r for r in shipped_records() if flight[r["clip_id"]]["court_x"] == "" and r["position_source"] == "own"]
+    assert len(added) == ORDER_ADDS
+
+
+# The docstring: "the 6 clips that took one", and which matches lend.
+CLIPS_TAKING_A_TRANSFORM = 6
+LENDING = {"jpn-oma-asia2026": True, "usa-bul-vnl2026": True, "usa-bra-vnl2026": False}
+
+
+def test_exactly_the_fixed_camera_matches_lend(study_files):
+    for match, lends in LENDING.items():
+        assert (export_reviewed.match_transform(match) is not None) == lends, match
+
+
+def test_six_study_clips_take_their_match_s_transform(study_files):
+    own = {m["clip"] for m in json.loads(export_reviewed.METADATA.read_text()) if m["H"] is not None}
+    without = [r for r in shipped_records() if r["clip_id"] not in own]
+    assert len(without) == CLIPS_TAKING_A_TRANSFORM
+    assert all(LENDING[r["match_id"]] for r in without)
+    assert all(r["position_source"] != "own" for r in without)
+
+
+def corner_pixel(transform: Sequence[Sequence[float]], court_x: float, court_y: float) -> tuple[float, float]:
+    """The image point a court point comes from, solved by Cramer's rule on the
+    two linear equations the transform gives, not by inverting it."""
+    (a, b, c), (d, e, f), (g, h, i) = transform
+    m = [[a - court_x * g, b - court_x * h], [d - court_y * g, e - court_y * h]]
+    r = [court_x * i - c, court_y * i - f]
+    det = m[0][0] * m[1][1] - m[0][1] * m[1][0]
+    return ((r[0] * m[1][1] - m[0][1] * r[1]) / det, (m[0][0] * r[1] - r[0] * m[1][0]) / det)
+
+
+def drifts(match: str) -> list[float]:
+    """Every calibrated clip's largest corner distance from the match's median corners."""
+    transforms = []
+    for path in sorted((export_reviewed.DERIVED / match).glob("rally_*/dataset.json")):
+        calibration = json.loads(path.read_text()).get("calibration")
+        if calibration:
+            transforms.append(calibration["transform"])
+    corners = [[corner_pixel(t, x, y) for x, y in export_reviewed.CORNERS] for t in transforms]
+    median = [
+        (statistics.median(c[k][0] for c in corners), statistics.median(c[k][1] for c in corners))
+        for k in range(len(export_reviewed.CORNERS))
+    ]
+    return [max(math.dist(p, m) for p, m in zip(c, median)) for c in corners]
+
+
+# The docstring's measurement, 2026-12-19: Japan - Oman 5.4 px at most, USA -
+# Bulgaria 4.8, USA - Brazil a median 14 and up to 50.
+def test_the_measured_camera_drifts(study_files):
+    assert round(max(drifts("jpn-oma-asia2026")), 1) == 5.4
+    assert round(max(drifts("usa-bul-vnl2026")), 1) == 4.8
+    brazil = drifts("usa-bra-vnl2026")
+    assert round(statistics.median(brazil)) == 14
+    assert round(max(brazil)) == 50

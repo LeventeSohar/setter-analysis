@@ -29,6 +29,9 @@ has no ``CHECK:`` note unless ``--include-flagged``:
    the dataset as its CLI's ``--write`` would. FR-32 is the one stage after the
    scan that runs a model: on the frames it names (about 30 a clip with a set),
    re-decoded and fitted like the stills, through one pose model per run.
+   Each clip's summary records the confidences of FR-6/7, FR-5, FR-8, FR-29
+   and FR-10 (``fr67_confidence``, ``fr5_confidence``, ``fr8_confidence``,
+   ``fr29_confidence``, ``fr10_confidence``) for the rally runner.
    FR-33 then measures the setter's net distance and shoulder orientation from
    the dataset; they go to the summary and the table, not the dataset.
 3. ``data/derived/<clip_id>/dataset.json`` and ``summary.json``. A clip whose
@@ -334,8 +337,10 @@ def run_clip(row: dict, config, config_print: str, force: bool) -> dict:
         [observe(d) for d in found.continuations],
     )
     summary["tracks"] = len(tracking.tracks)
+    summary["fr5_confidence"] = round(tracking.confidence, 3)
     teams = TeamSeparator(config).separate(tracking.tracks)
     summary["fr8_resolved"] = teams.is_resolved
+    summary["fr8_confidence"] = round(teams.confidence, 3)
     summary["libero_found"] = any(v.is_libero for v in teams.tracks)
     dataset = Dataset(
         clip=ClipMetadata(
@@ -384,6 +389,7 @@ def run_clip(row: dict, config, config_print: str, force: bool) -> dict:
     serve = ServeDetector(config, court=court).detect(dataset)
     dataset = apply_serve(dataset, serve)
     summary["serve_contact"] = serve.contact_frame
+    summary["fr29_confidence"] = round(serve.confidence, 3)
     if serve.serving_side is dataset.analysed_team().side:
         summary["status"] = f"{NEAR_SERVE_STATUS}: " + " | ".join(serve.notes)[:300]
         write_dataset(dataset, out / "dataset.json")
@@ -391,6 +397,7 @@ def run_clip(row: dict, config, config_print: str, force: bool) -> dict:
     setter = SetterIdentifier(config, court=court).identify(dataset)
     dataset = apply_roles(dataset, setter)
     summary["setter_track"] = setter.setter_track
+    summary["fr10_confidence"] = round(setter.confidence, 3)
     contact = SetContactDetector(config, court=court).detect(dataset)
     dataset = apply_set_contact(dataset, contact)
     summary["set_contact"] = contact.set_contact

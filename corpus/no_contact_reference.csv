@@ -1,0 +1,25 @@
+clip_id,judged_by,note
+usa-bra-vnl2026/rally_0003,developer,ground truth 2026-12-14: no setter contact (rotation_1)
+usa-bra-vnl2026/rally_0022,developer,ground truth 2026-12-14: no setter contact (rotation_4)
+usa-bul-vnl2026/rally_0099,developer,2026-12-16: no set
+usa-bul-vnl2026/rally_0144,developer,2026-12-16: far-side serve error; no set
+usa-bul-vnl2026/rally_0184,developer,2026-12-16: a player other than the setter sets
+usa-bul-vnl2026/rally_0004,assistant,2026-12-16 by eye from a contact sheet: the rally ends at the serve
+usa-bul-vnl2026/rally_0010,assistant,2026-12-16 by eye: ace or service error
+usa-bul-vnl2026/rally_0028,assistant,2026-12-16 by eye: the rally ends at the serve
+usa-bul-vnl2026/rally_0044,assistant,2026-12-16 by eye: ace
+usa-bul-vnl2026/rally_0056,assistant,2026-12-16 by eye: the rally is over
+usa-bul-vnl2026/rally_0092,assistant,2026-12-16 by eye: ace or service error
+usa-bul-vnl2026/rally_0096,assistant,2026-12-16 by eye: ace
+usa-bul-vnl2026/rally_0098,assistant,2026-12-16 by eye: ace
+usa-bul-vnl2026/rally_0103,assistant,2026-12-16 by eye: shanked pass
+usa-bul-vnl2026/rally_0108,assistant,2026-12-16 by eye: shanked pass
+usa-bul-vnl2026/rally_0138,assistant,2026-12-16 by eye: shanked pass
+usa-bul-vnl2026/rally_0141,assistant,2026-12-16 by eye: shanked pass
+usa-bul-vnl2026/rally_0147,assistant,2026-12-16 by eye: ace or shank
+usa-bul-vnl2026/rally_0158,assistant,2026-12-16 by eye: the rally ends at the serve
+usa-bul-vnl2026/rally_0164,assistant,2026-12-16 by eye: ace or service error
+usa-bul-vnl2026/rally_0168,assistant,2026-12-16 by eye: ace or shank
+usa-bul-vnl2026/rally_0175,assistant,2026-12-16 by eye: ace
+usa-bul-vnl2026/rally_0185,assistant,2026-12-16 by eye: ace or service error
+usa-bul-vnl2026/rally_0187,assistant,2026-12-16 by eye: the serve goes out or into the net

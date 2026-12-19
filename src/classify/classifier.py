@@ -47,11 +47,14 @@ What it deliberately does not do
 --------------------------------
 It measures no feature (FR-33), and chooses no window, estimator or model: the
 study warns that the best of several on these three matches is not an
-independent estimate. It trains no model for use outside the evaluation.
+independent estimate. ``fit`` fits a feature set's model on all the rows for
+the rally runner (FR-21, the developer's choice 2026-12-19); its accuracy is
+the held-out one ``evaluate`` reports, not the fit's own.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional, Protocol, Sequence
@@ -186,33 +189,58 @@ class DirectionClassifier:
         }
         return Evaluation(feature_set, predictions, pooled, by_match)
 
+    def fit(self, rows: Sequence[FeatureRow], feature_set: str) -> "DirectionModel":
+        """Fit one feature set's model on every row, for use on clips outside the evaluation.
+
+        Added 2026-12-19 for the rally runner (FR-21), by the developer's
+        choice: the same model and settings as ``evaluate``, fitted on all the
+        rows; the held-out scores of ``evaluate`` stay its reported accuracy.
+        Raises ``ClassifyError`` for an unknown feature set, a direction not one
+        of the three, or rows missing a direction.
+        """
+        if feature_set not in FEATURE_SETS:
+            raise ClassifyError(
+                f"unknown feature set {feature_set!r}; known: {', '.join(FEATURE_SETS)}"
+            )
+        for row in rows:
+            if row.direction not in DIRECTIONS:
+                raise ClassifyError(
+                    f"{row.clip_id} has direction {row.direction!r}, not one of "
+                    f"{', '.join(DIRECTIONS)}"
+                )
+        missing = [d for d in DIRECTIONS if not any(r.direction == d for r in rows)]
+        if missing:
+            raise ClassifyError(f"the rows hold no {', '.join(missing)} to fit on")
+        return self._fit(rows, FEATURE_SETS[feature_set])
+
     def _fit_predict(
         self, train: Sequence[FeatureRow], test: Sequence[FeatureRow], names: Sequence[str]
     ) -> list[str]:
         """Fit on the training rows and return a direction for each test row."""
+        model = self._fit(train, names)
+        return [model.predict(row) for row in test]
+
+    def _fit(self, train: Sequence[FeatureRow], names: Sequence[str]) -> "DirectionModel":
+        """Return the model fitted on the training rows."""
         y = [DIRECTIONS.index(row.direction) for row in train]
         counts = [y.count(k) for k in range(len(DIRECTIONS))]
         if not names:
             # max keeps the first of equals, so ties go to LEFT, then MIDDLE.
             best = max(range(len(DIRECTIONS)), key=lambda k: counts[k])
-            return [DIRECTIONS[best] for _ in test]
+            return DirectionModel(names=(), majority=DIRECTIONS[best])
         raw_train = [row.inputs(names) for row in train]
-        raw_test = [row.inputs(names) for row in test]
         columns = list(zip(*raw_train))
         fills = [_median([v for v in column if v is not None]) for column in columns]
         filled_train = [[f if v is None else v for v, f in zip(r, fills)] for r in raw_train]
-        filled_test = [[f if v is None else v for v, f in zip(r, fills)] for r in raw_test]
         means = [sum(c) / len(c) for c in zip(*filled_train)]
         scales = [
             math.sqrt(sum((v - m) ** 2 for v in c) / len(c)) or 1.0
             for c, m in zip(zip(*filled_train), means)
         ]
-
-        def design(row: Sequence[float]) -> list[float]:
-            """Return one row's design vector: 1 for the intercept, then its scaled inputs."""
-            return [1.0] + [(v - m) / s for v, m, s in zip(row, means, scales)]
-
-        a = [design(r) for r in filled_train]
+        model = DirectionModel(
+            names=tuple(names), fills=tuple(fills), means=tuple(means), scales=tuple(scales)
+        )
+        a = [model.design(r) for r in filled_train]
         weights = [len(y) / (len(DIRECTIONS) * counts[k]) for k in y]
         size = len(a[0])
         normal = [
@@ -229,16 +257,38 @@ class DirectionClassifier:
             for i in range(size)
         ]
         coefficients = _solve(normal, right)
-        labels = []
-        for row in filled_test:
-            x = design(row)
-            outputs = [
-                sum(x[i] * coefficients[i][c] for i in range(size))
-                for c in range(len(DIRECTIONS))
-            ]
-            # max keeps the first of equal outputs, as the study's argmax does.
-            labels.append(DIRECTIONS[max(range(len(DIRECTIONS)), key=lambda c: outputs[c])])
-        return labels
+        return dataclasses.replace(
+            model, coefficients=tuple(tuple(row) for row in coefficients)
+        )
+
+
+@dataclass(frozen=True)
+class DirectionModel:
+    """A fitted model: its inputs' fills and scaling and its coefficients, or a majority."""
+
+    names: tuple[str, ...]
+    majority: Optional[str] = None
+    fills: tuple[float, ...] = ()
+    means: tuple[float, ...] = ()
+    scales: tuple[float, ...] = ()
+    coefficients: tuple[tuple[float, ...], ...] = ()
+
+    def design(self, row: Sequence[float]) -> list[float]:
+        """Return one row's design vector: 1 for the intercept, then its scaled inputs."""
+        return [1.0] + [(v - m) / s for v, m, s in zip(row, self.means, self.scales)]
+
+    def predict(self, row: FeatureRow) -> str:
+        """Return the direction for one row, a missing input taking the training median."""
+        if self.majority is not None:
+            return self.majority
+        values = [f if v is None else v for v, f in zip(row.inputs(self.names), self.fills)]
+        x = self.design(values)
+        outputs = [
+            sum(x[i] * self.coefficients[i][c] for i in range(len(x)))
+            for c in range(len(DIRECTIONS))
+        ]
+        # max keeps the first of equal outputs, as the study's argmax does.
+        return DIRECTIONS[max(range(len(DIRECTIONS)), key=lambda c: outputs[c])]
 
 
 def score(truth: Sequence[str], predicted: Sequence[str]) -> Scores:

@@ -1753,11 +1753,11 @@ def chain_fixture(
             detect=lambda self, *a, **k: types.SimpleNamespace(detections=[], continuations=[])
         ),
         (src.track.tracker, "PlayerTracker"): stand_in(
-            track=lambda self, *a, **k: types.SimpleNamespace(tracks=[])
+            track=lambda self, *a, **k: types.SimpleNamespace(tracks=[], confidence=FR5_CONFIDENCE)
         ),
         (src.teams.separator, "TeamSeparator"): stand_in(
             separate=lambda self, *a, **k: types.SimpleNamespace(
-                is_resolved=True, tracks=[], notes=()
+                is_resolved=True, tracks=[], notes=(), confidence=FR8_CONFIDENCE
             )
         ),
         (src.detect.ball, "BallTracker"): stand_in(
@@ -1786,6 +1786,14 @@ def chain_fixture(
     )
     return state
 
+
+# The confidences the stand-ins for FR-5, FR-8, FR-29 (in ``full_chain``) and
+# FR-10 report: distinct, so a summary key reading the wrong stage is seen,
+# and each with a fourth decimal place that rounds one way only.
+FR5_CONFIDENCE = 0.1234
+FR8_CONFIDENCE = 0.8766
+FR29_CONFIDENCE = 0.6667
+FR10_CONFIDENCE = 0.5554
 
 # What FR-3's stand-in reports, and where it places the ball.
 BALL_COVERAGE = 0.5
@@ -1960,7 +1968,9 @@ def full_chain_fixture(chain, monkeypatch: pytest.MonkeyPatch) -> types.SimpleNa
     import src.setter.identifier
     from src.dataset.schema import CourtSide
 
-    chain.serve = serve_result(CourtSide.FAR, True, "serve from the jump")
+    chain.serve = dataclasses.replace(
+        serve_result(CourtSide.FAR, True, "serve from the jump"), confidence=FR29_CONFIDENCE
+    )
     chain.attack = None
     chain.attacked = None
     chain.attack_built = None
@@ -1971,7 +1981,7 @@ def full_chain_fixture(chain, monkeypatch: pytest.MonkeyPatch) -> types.SimpleNa
 
         def identify(self, dataset: Any) -> Any:
             chain.order.append("FR-10")
-            return types.SimpleNamespace(setter_track=11, notes=(FR10_NOTE,))
+            return types.SimpleNamespace(setter_track=11, notes=(FR10_NOTE,), confidence=FR10_CONFIDENCE)
 
     class SetContact:
         def __init__(self, *a: Any, **k: Any) -> None:
@@ -2146,6 +2156,59 @@ def test_run_clip_does_not_run_fr31_when_the_near_team_serves(paths, full_chain)
 
 
 # -- the table and the progress line --
+
+
+def test_run_clip_records_fr5_fr8_fr29_and_fr10_s_confidences_rounded_to_three_places(
+    paths, full_chain
+) -> None:
+    """For the rally runner's confidence (FR-21): each stage's own, read off its result."""
+    summary, _ = run_full(paths, full_chain, attack_result(False, "no apex"))
+    assert (
+        summary["fr5_confidence"], summary["fr8_confidence"],
+        summary["fr29_confidence"], summary["fr10_confidence"],
+    ) == (0.123, 0.877, 0.667, 0.555)
+
+
+def test_the_stage_confidences_are_written_to_the_clip_s_summary_file(paths, full_chain) -> None:
+    summary, _ = run_full(paths, full_chain, attack_result(False, "no apex"))
+    written = json.loads((paths.derived / "m/rally_0001" / "summary.json").read_text())
+    for key in ("fr5_confidence", "fr8_confidence", "fr29_confidence", "fr10_confidence"):
+        assert written[key] == summary[key]
+
+
+def test_a_cached_summary_returns_the_confidences_it_recorded(paths, full_chain) -> None:
+    first, _ = run_full(paths, full_chain, attack_result(False, "no apex"))
+    row = clip_row("m/rally_0001")
+    again = run_corpus.run_clip(row, scan_config(), "print", False)
+    assert again["cached"] is True
+    assert again["fr10_confidence"] == first["fr10_confidence"]
+
+
+def test_a_near_serve_records_fr29_s_confidence_but_none_for_fr10(paths, chain) -> None:
+    """FR-29's confidence is recorded before the near-serve stop; FR-10 never ran."""
+    from src.dataset.schema import CourtSide
+
+    row = clip_row("m/rally_0001")
+    write_raw(paths, row, raw_cache(row))
+    chain.serve = dataclasses.replace(
+        serve_result(CourtSide.NEAR, False, NEAR_SERVE_REASON), confidence=FR29_CONFIDENCE
+    )
+    summary = run_corpus.run_clip(row, scan_config(), "print", False)
+    assert summary["status"].startswith(run_corpus.NEAR_SERVE_STATUS)
+    assert (summary["fr5_confidence"], summary["fr8_confidence"], summary["fr29_confidence"]) == (
+        0.123, 0.877, 0.667,
+    )
+    assert "fr10_confidence" not in summary
+
+
+def test_a_confidence_of_zero_is_recorded_as_zero_not_left_out(paths, chain) -> None:
+    from src.dataset.schema import CourtSide
+
+    row = clip_row("m/rally_0001")
+    write_raw(paths, row, raw_cache(row))
+    chain.serve = serve_result(CourtSide.NEAR, False, NEAR_SERVE_REASON)
+    summary = run_corpus.run_clip(row, scan_config(), "print", False)
+    assert summary["fr29_confidence"] == 0.0
 
 
 def test_the_table_holds_the_attack_beside_the_developer_s_set_direction(paths, runs) -> None:
