@@ -245,6 +245,42 @@ pose:
   # overlap 0.64-0.99 (median 0.94), the runner-up at most 0.60 (p99 0.48).
   min_box_overlap: 0.5
 
+# FR-33, the setter's net distance and shoulder orientation before the set.
+# Windows and gates follow the developer's net-shoulders study of the 90
+# reviewed sets (pose-results/net-shoulders-90).
+features:
+  # The net distance is the median of the setter's court positions from this
+  # long before the set contact (frame -17 at 30 fps, the study's)...
+  distance_window_start_seconds: 0.567
+  # ...to this long before it (frame -10): before the jump, which moves the
+  # projected feet metres.
+  distance_window_end_seconds: 0.333
+  # Observations the median needs (the study's).
+  min_distance_frames: 3
+  # The shoulder window ends this long before the contact (the study's 100 ms
+  # cutoff, frame -3)...
+  shoulder_end_seconds: 0.1
+  # ...and lasts this long: frames -10 to -3, eight frames (the study's).
+  shoulder_window_seconds: 0.25
+  # Both shoulders at least this confident. The study's visibility gate; of
+  # the study's YOLO shoulder pairs 99% score 0.73 or more.
+  min_keypoint_confidence: 0.5
+  # Shoulders projected through the floor transform at least this far apart.
+  # Against the study's MediaPipe 3D angles: under 0.25 m the two differ by a
+  # median 35-38 degrees, over it by about 20.
+  min_shoulder_span_metres: 0.25
+  # Usable frames needed (the study's).
+  min_shoulder_frames: 3
+  # Mean doubled-angle vector length needed (the study's).
+  min_shoulder_consistency: 0.6
+
+# FR-34, the set direction from the setter's features.
+classify:
+  # Ridge penalty of the class-balanced ridge classifier, the intercept not
+  # penalised: the net-shoulders study's, so the study's saved scores
+  # reproduce exactly. Not tuned on the 90 reviewed sets, and must not be.
+  ridge_penalty: 10
+
 set:
   # A lowest point of the ball's image path counts as a reversal when it falls
   # and rises at least this far on each side. At the three measured sets: falls

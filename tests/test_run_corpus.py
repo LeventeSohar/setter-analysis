@@ -2035,6 +2035,25 @@ def full_chain_fixture(chain, monkeypatch: pytest.MonkeyPatch) -> types.SimpleNa
 
     monkeypatch.setattr(src.detect.pose, "SetterPose", Pose)
     monkeypatch.setattr(run_corpus, "pose_model", load_pose_model)
+
+    # FR-33 after FR-32: a stand-in answering ``chain.features``, recording what
+    # it was built with and the dataset it was handed.
+    import src.features.extractor
+
+    chain.features = src.features.extractor.FeatureResult(is_resolved=False, notes=())
+    chain.features_built = None
+    chain.featured = None
+
+    class Features:
+        def __init__(self, config: Any, court: Any = None) -> None:
+            chain.features_built = (config, court)
+
+        def extract(self, dataset: Any) -> Any:
+            chain.order.append("FR-33")
+            chain.featured = dataset
+            return chain.features
+
+    monkeypatch.setattr(src.features.extractor, "FeatureExtractor", Features)
     return chain
 
 
@@ -2061,7 +2080,7 @@ def run_full(paths, full_chain, result: Any) -> tuple[dict, Any]:
 
 def test_run_clip_runs_fr31_after_fr30_on_the_dataset_fr30_wrote(paths, full_chain) -> None:
     run_full(paths, full_chain, attack_result(True, "found"))
-    assert full_chain.order == ["FR-3", "FR-29", "FR-10", "FR-30", "FR-31", "FR-32"]
+    assert full_chain.order == ["FR-3", "FR-29", "FR-10", "FR-30", "FR-31", "FR-32", "FR-33"]
     assert full_chain.attacked.set_contact == SET_FRAME
     assert full_chain.attacked.setter_touched is True
 
@@ -2435,7 +2454,7 @@ def pose_result(*notes: str, frames: tuple[int, ...] = POSE_FRAMES) -> Any:
 
 def test_run_clip_runs_fr32_on_the_dataset_fr31_wrote(paths, pose_chain) -> None:
     run_full(paths, pose_chain, attack_result(True, "found"))
-    assert pose_chain.order[-2:] == ["FR-31", "FR-32"]
+    assert pose_chain.order[-3:-1] == ["FR-31", "FR-32"]
     assert pose_chain.posed.attack_zone == "RIGHT"
     assert pose_chain.posed.set_contact == SET_FRAME
 
@@ -2650,3 +2669,196 @@ def test_the_table_leaves_posed_frames_empty_for_a_clip_that_stopped_before_fr32
     run_main(paths)
     [row] = table_rows(paths)
     assert row["posed_frames"] == ""
+
+
+# -- FR-33 in the chain --------------------------------------------------------
+# run_clip runs FR-33 after FR-32 on the dataset FR-32 wrote, with the run's
+# config and court, and records net_distance, shoulder_angle,
+# shoulder_consistency and shoulder_frames in the summary and an fr33 note.
+# The features go to the summary and the table, never into the dataset file.
+
+
+def _real_feature_extractor() -> type:
+    from src.features.extractor import FeatureExtractor
+
+    return FeatureExtractor
+
+
+REAL_FEATURE_EXTRACTOR = _real_feature_extractor()
+"""FR-33's own class, kept before any fixture replaces it."""
+
+
+def feature_result(**values: Any) -> Any:
+    from src.features.extractor import FeatureResult
+
+    fields = {"is_resolved": True, "notes": ("features measured",), "setter_track": SETTER_TRACK}
+    fields.update(values)
+    return FeatureResult(**fields)
+
+
+def test_run_clip_runs_fr33_after_fr32_on_the_dataset_fr32_wrote(paths, pose_chain) -> None:
+    pose_chain.pose_needed = POSE_FRAMES
+    pose_chain.pose = pose_result("posed")
+    run_full(paths, pose_chain, attack_result(True, "found"))
+    assert pose_chain.order[-2:] == ["FR-32", "FR-33"]
+    setter = [o for o in pose_chain.featured.observations if o.track_id == SETTER_TRACK]
+    assert {o.frame_index: o.keypoints for o in setter} == {
+        frame: body_points(frame) for frame in POSE_FRAMES
+    }
+
+
+def test_run_clip_builds_fr33_with_the_run_s_config_and_fr31_s_court(paths, full_chain) -> None:
+    config = scan_config()
+    row = clip_row("m/rally_0001")
+    write_raw(paths, row, raw_cache(row))
+    full_chain.attack = attack_result(True, "found")
+    run_corpus.run_clip(row, config, "print", False)
+    built_config, court = full_chain.features_built
+    assert built_config is config
+    assert court is full_chain.attack_built[1]
+
+
+def test_run_clip_records_the_features_rounded_in_the_summary(paths, full_chain) -> None:
+    full_chain.features = feature_result(
+        net_distance=1.23456, shoulder_angle=-12.3456, shoulder_consistency=0.98765,
+        shoulder_frames=7, shoulder_cos2=0.1, shoulder_sin2=0.2,
+    )
+    summary, _ = run_full(paths, full_chain, attack_result(True, "found"))
+    assert summary["status"] == "ok"
+    assert (
+        summary["net_distance"], summary["shoulder_angle"],
+        summary["shoulder_consistency"], summary["shoulder_frames"],
+    ) == (1.235, -12.35, 0.988, 7)
+    assert summary["notes"]["fr33"] == "features measured"
+    on_disk = json.loads((paths.derived / "m/rally_0001" / "summary.json").read_text())
+    assert on_disk == summary
+
+
+def test_run_clip_records_unmeasured_features_as_empty(paths, full_chain) -> None:
+    full_chain.features = feature_result(
+        is_resolved=False, notes=("no set contact",), shoulder_frames=2,
+    )
+    summary, _ = run_full(paths, full_chain, attack_result(True, "found"))
+    assert summary["status"] == "ok", "features not measured are a finding, not a failed clip"
+    assert (
+        summary["net_distance"], summary["shoulder_angle"],
+        summary["shoulder_consistency"], summary["shoulder_frames"],
+    ) == (None, None, None, 2)
+    assert summary["notes"]["fr33"] == "no set contact"
+
+
+def test_run_clip_records_a_consistency_even_when_no_angle_was_kept(paths, full_chain) -> None:
+    full_chain.features = feature_result(shoulder_consistency=0.41234, shoulder_frames=3)
+    summary, _ = run_full(paths, full_chain, attack_result(True, "found"))
+    assert (summary["shoulder_angle"], summary["shoulder_consistency"]) == (None, 0.412)
+
+
+def test_run_clip_records_an_empty_fr33_note_when_there_is_none(paths, full_chain) -> None:
+    full_chain.features = feature_result(notes=())
+    summary, _ = run_full(paths, full_chain, attack_result(True, "found"))
+    assert summary["notes"]["fr33"] == ""
+
+
+def test_run_clip_cuts_fr33_s_note_as_it_cuts_the_others(paths, full_chain) -> None:
+    long_note = "f" * 1000
+    full_chain.features = feature_result(notes=(long_note, "second"))
+    summary, _ = run_full(paths, full_chain, attack_result(True, "z" * 1000))
+    note = summary["notes"]["fr33"]
+    assert note == long_note[: len(note)]
+    assert len(note) < len(long_note)
+    assert len(note) == len(summary["notes"]["fr31"]), "cut to the same length as FR-31's"
+
+
+def test_the_features_are_not_written_into_the_dataset_file(paths, full_chain) -> None:
+    full_chain.features = feature_result(notes=("none",), is_resolved=False)
+    _, unmeasured = run_full(paths, full_chain, attack_result(True, "found"))
+    full_chain.features = feature_result(
+        net_distance=1.5, shoulder_angle=20.0, shoulder_consistency=0.9, shoulder_frames=8,
+    )
+    _, measured = run_full(paths, full_chain, attack_result(True, "found"))
+    assert measured.to_dict() == unmeasured.to_dict()
+
+
+def test_run_clip_does_not_run_fr33_when_the_near_team_serves(paths, full_chain) -> None:
+    from src.dataset.schema import CourtSide
+
+    full_chain.serve = serve_result(CourtSide.NEAR, False, NEAR_SERVE_REASON)
+    summary, _ = run_full(paths, full_chain, attack_result(True, "found"))
+    assert "FR-33" not in full_chain.order
+    for key in ("net_distance", "shoulder_angle", "shoulder_consistency", "shoulder_frames"):
+        assert key not in summary
+
+
+def test_the_real_fr33_s_reason_reaches_the_summary_with_no_set_contact(
+    paths, full_chain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the real stage, not the stand-in, built from the run's config."""
+    import src.features.extractor
+    import src.setcontact.detector
+    from src.features.extractor import (
+        CONFIG_KEY_DISTANCE_END,
+        CONFIG_KEY_DISTANCE_START,
+        CONFIG_KEY_MIN_CONFIDENCE as FEATURE_KEY_MIN_CONFIDENCE,
+        CONFIG_KEY_MIN_CONSISTENCY,
+        CONFIG_KEY_MIN_DISTANCE_FRAMES,
+        CONFIG_KEY_MIN_SHOULDER_FRAMES,
+        CONFIG_KEY_MIN_SPAN,
+        CONFIG_KEY_SHOULDER_END,
+        CONFIG_KEY_SHOULDER_WINDOW,
+    )
+
+    monkeypatch.setattr(src.features.extractor, "FeatureExtractor", REAL_FEATURE_EXTRACTOR)
+    monkeypatch.setattr(
+        src.setcontact.detector, "apply_set_contact",
+        lambda dataset, result: dataclasses.replace(dataset, set_contact=None, setter_touched=False),
+    )
+    row = clip_row("m/rally_0001")
+    write_raw(paths, row, raw_cache(row))
+    full_chain.attack = attack_result(True, "found")
+    config = scan_config(**{
+        CONFIG_KEY_DISTANCE_START: 0.5, CONFIG_KEY_DISTANCE_END: 0.3,
+        CONFIG_KEY_MIN_DISTANCE_FRAMES: 3, CONFIG_KEY_SHOULDER_END: 0.1,
+        CONFIG_KEY_SHOULDER_WINDOW: 0.25, FEATURE_KEY_MIN_CONFIDENCE: 0.5,
+        CONFIG_KEY_MIN_SPAN: 0.25, CONFIG_KEY_MIN_SHOULDER_FRAMES: 3,
+        CONFIG_KEY_MIN_CONSISTENCY: 0.6,
+    })
+    summary = run_corpus.run_clip(row, config, "print", False)
+    assert summary["notes"]["fr33"] == NO_CONTACT_REASON
+    assert (summary["net_distance"], summary["shoulder_angle"], summary["shoulder_frames"]) == (
+        None, None, 0,
+    )
+
+
+FEATURE_COLUMNS = ["net_distance", "shoulder_angle", "shoulder_consistency", "shoulder_frames"]
+
+
+def test_the_table_holds_the_features(paths, runs) -> None:
+    write_corpus(paths.corpus, [clip_row("m/rally_0001")])
+    runs.answers["m/rally_0001"] = {
+        "status": "ok", "fps": FPS, "posed_frames": 27, "net_distance": 1.235,
+        "shoulder_angle": -12.35, "shoulder_consistency": 0.988, "shoulder_frames": 7,
+    }
+    run_main(paths)
+    [row] = table_rows(paths)
+    assert [row[column] for column in FEATURE_COLUMNS] == ["1.235", "-12.35", "0.988", "7"]
+
+
+def test_the_feature_columns_follow_posed_frames_and_precede_the_labels(paths, runs) -> None:
+    write_corpus(paths.corpus, [clip_row("m/rally_0001")])
+    runs.answers["m/rally_0001"] = {"status": "ok", "fps": FPS}
+    run_main(paths)
+    with (paths.derived / "corpus_run.csv").open() as handle:
+        header = next(csv.reader(handle))
+    start = header.index("posed_frames") + 1
+    assert header[start : start + len(FEATURE_COLUMNS)] == FEATURE_COLUMNS
+    assert header[start + len(FEATURE_COLUMNS)] == "label_set_time_s"
+
+
+def test_the_table_leaves_the_features_empty_for_a_clip_that_stopped_before_fr33(
+    paths, runs
+) -> None:
+    write_corpus(paths.corpus, [clip_row("m/rally_0001")])
+    runs.answers["m/rally_0001"] = {"status": "no calibration: missing", "fps": FPS}
+    run_main(paths)
+    [row] = table_rows(paths)
+    assert [row[column] for column in FEATURE_COLUMNS] == ["", "", "", ""]

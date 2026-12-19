@@ -29,6 +29,8 @@ has no ``CHECK:`` note unless ``--include-flagged``:
    the dataset as its CLI's ``--write`` would. FR-32 is the one stage after the
    scan that runs a model: on the frames it names (about 30 a clip with a set),
    re-decoded and fitted like the stills, through one pose model per run.
+   FR-33 then measures the setter's net distance and shoulder orientation from
+   the dataset; they go to the summary and the table, not the dataset.
 3. ``data/derived/<clip_id>/dataset.json`` and ``summary.json``. A clip whose
    summary matches its checksum and the config file is skipped unless
    ``--force``. An exception in one clip is written to its ``error.txt`` and the
@@ -253,6 +255,7 @@ def run_clip(row: dict, config, config_print: str, force: bool) -> dict:
     from src.detect.ball import BallCandidate, BallTracker, apply_ball
     from src.detect.detector import PlayerDetector
     from src.detect.pose import PoseResult, SetterPose, apply_pose
+    from src.features.extractor import FeatureExtractor
     from src.serve.detector import ServeDetector, apply_serve
     from src.setcontact.detector import SetContactDetector, apply_set_contact
     from src.setter.identifier import SetterIdentifier, apply_roles
@@ -415,6 +418,13 @@ def run_clip(row: dict, config, config_print: str, force: bool) -> dict:
         pose = poser.measure(dataset, images, pose_model(poser.min_confidence) if needed else None)
     dataset = apply_pose(dataset, pose)
     summary["posed_frames"] = len(pose.poses)
+    features = FeatureExtractor(config, court=court).extract(dataset)
+    summary["net_distance"] = None if features.net_distance is None else round(features.net_distance, 3)
+    summary["shoulder_angle"] = None if features.shoulder_angle is None else round(features.shoulder_angle, 2)
+    summary["shoulder_consistency"] = (
+        None if features.shoulder_consistency is None else round(features.shoulder_consistency, 3)
+    )
+    summary["shoulder_frames"] = features.shoulder_frames
     summary["status"] = "ok"
     summary["notes"] = {
         "fr29": serve.notes[0][:300] if serve.notes else "",
@@ -422,6 +432,7 @@ def run_clip(row: dict, config, config_print: str, force: bool) -> dict:
         "fr30": contact.notes[0][:300] if contact.notes else "",
         "fr31": attack.notes[0][:300] if attack.notes else "",
         "fr32": pose.notes[0][:300] if pose.notes else "",
+        "fr33": features.notes[0][:300] if features.notes else "",
     }
     write_dataset(dataset, out / "dataset.json")
     return finish(summary, summary_path, started)
@@ -490,6 +501,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "clip_id", "status", "fr67_confidence", "tracks", "libero_found", "serve_contact",
             "setter_track", "ball_coverage", "set_contact", "set_contact_s", "setter_touched",
             "attack_contact", "attack_zone", "posed_frames",
+            "net_distance", "shoulder_angle", "shoulder_consistency", "shoulder_frames",
             "label_set_time_s", "label_rotation", "label_near_team", "label_set_direction",
         ])
         for row, s in results:
@@ -500,7 +512,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 s.get("ball_coverage"), contact,
                 None if contact is None else round(contact / s["fps"], 2),
                 s.get("setter_touched"), s.get("attack_contact"), s.get("attack_zone"),
-                s.get("posed_frames"), row["set_time_s"], row["rotation"], row["near_team"], row["set_direction"],
+                s.get("posed_frames"), s.get("net_distance"), s.get("shoulder_angle"),
+                s.get("shoulder_consistency"), s.get("shoulder_frames"), row["set_time_s"], row["rotation"], row["near_team"], row["set_direction"],
             ])
     print(f"wrote {table}")
     proposed = mark_near_serves(results)

@@ -102,6 +102,16 @@ EXPECTED_SET_VALUES = {
     "pose.window_seconds": 1.0,
     "pose.min_confidence": 0.1,
     "pose.min_box_overlap": 0.5,
+    "features.distance_window_start_seconds": 0.567,
+    "features.distance_window_end_seconds": 0.333,
+    "features.min_distance_frames": 3,
+    "features.shoulder_end_seconds": 0.1,
+    "features.shoulder_window_seconds": 0.25,
+    "features.min_keypoint_confidence": 0.5,
+    "features.min_shoulder_span_metres": 0.25,
+    "features.min_shoulder_frames": 3,
+    "features.min_shoulder_consistency": 0.6,
+    "classify.ridge_penalty": 10,
 }
 EXPECTED_UNSET_KEYS = (
     "detector.crop_margin",

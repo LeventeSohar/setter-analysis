@@ -6,7 +6,7 @@ top. It is the only thing the assistant knows about the repo. If it is out of
 date, the code you get back will be wrong — update it at the end of every module
 chat (see section 9).
 
-**Schema version:** 0.6.0 · **Last updated:** 2026-12-16
+**Schema version:** 0.6.0 · **Last updated:** 2026-12-19
 
 > **Verified 2026-12-11 against commit `cc032a2` on `origin/main`**, by running
 > the suite with and without OpenCV and collecting every test file. Every count
@@ -353,9 +353,26 @@ src/
                      2026-12-14)                                         343
     cli.py           main + describe; the composition root               103
     README.md                                                             55
+  features/          DONE — FeatureExtractor (FR-33), added 2026-12-19
+    __init__.py      exports the stage and its vocabulary                 15
+    __main__.py      `python -m src.features`                              5
+    extractor.py     FeatureExtractor + FeatureResult + ConfigLike
+                     + FeatureError; the setter's net distance and
+                     floor-projected shoulder line before the set        354
+    cli.py           main + describe; the composition root                87
+    README.md                                                             44
+  classify/          DONE — DirectionClassifier (FR-34), added 2026-12-19
+    __init__.py      exports the stage and its vocabulary                 25
+    __main__.py      `python -m src.classify`                              5
+    classifier.py    DirectionClassifier + FeatureRow + Scores
+                     + Evaluation + score + FEATURE_SETS + ClassifyError;
+                     the study's class-balanced ridge, leave one match
+                     out, pure Python                                    302
+    cli.py           main + read_rows + describe; the composition root   145
+    README.md                                                             41
   runner/            RallyAnalysis — not created
 config/
-  default.yaml       82 tunable values, 4 of them null
+  default.yaml       92 tunable values, 4 of them null
 data/                gitignored (`/data/`); footage referenced by path, never
                      hardcoded — clip paths come from CLI or config
   matches/<match>/clips/rally_<NNNN>.mp4     the footage, cut by the developer
@@ -364,6 +381,9 @@ corpus/
   README.md          layout, columns, eligibility (colour rules), adding a clip
   matches.csv        one row per match
   clips.csv          one row per clip: checksum, rally frames, labels
+  reviewed_features.csv  the thesis's evaluation set: the 90 reviewed sets'
+                     direction, net distance and 100 ms shoulder angle,
+                     from the net-shoulders study (tools/export_reviewed.py)
 tools/
   overlay_court.py   draws the calibrated court back onto a frame
   import_clips.py    moves cut clips from data/inbox/<folder> into the corpus:
@@ -391,7 +411,7 @@ tests/                               tests  lines
   test_setter.py                       139   1377
   test_rotation_fixture.py             154    338
   test_teams.py                        123   1142
-  test_config.py                       141    492
+  test_config.py                       151    502
   test_attack.py                       206   1128
   test_court.py                        364   2361
   test_calibration.py                   99   1051
@@ -399,12 +419,16 @@ tests/                               tests  lines
   test_serve.py                        244   1773
   test_setcontact.py                   220   1664
   test_ball.py                         233   2196
-  test_run_corpus.py                   213   2652
+  test_run_corpus.py                   226   2864
   test_detect.py                        90    863
   test_conventions.py                   53    592
   test_notation.py                      28     78
   test_dataset.py                      132    937
   test_pose.py                         121   1143
+  test_features.py                     230   1129
+  test_motion.py                         4     53
+  test_pose_review.py                    7     57
+  test_classify.py                     137   1299
   test_court_images.py                  11    191
   fixtures/
     __init__.py
@@ -425,7 +449,7 @@ requirements.txt     the partial pip freeze — iniconfig, packaging, pluggy,
                      2026-12-10. See section 7
 ```
 
-**3621 tests, all passing.** Without OpenCV: **3509 pass and 112 skip, no
+**4028 tests, all passing.** Without OpenCV: **3916 pass and 112 skip, no
 failures and no collection errors** — checked by uninstalling it, not by reading
 the code. Both runs in `.venv`, now a native arm64 Python 3.12.
 
@@ -470,6 +494,8 @@ which is what the ratchet is for.
 | — | Set contact | `SetContactDetector` | FR-30 | **done 2026-12-14**: the ball's lowest point at the setter's hands; matches the developer's ground truth on five of six clips (sets at 194, 232, 194; no setter contact on rotation_1 and 4) and is unresolved on rotation_6, whose setter track ends before the set. Not committed |
 | — | Attack zone | `AttackDetector` | FR-31 | **done 2026-12-15**: the first analysed-side player (not the setter or libero) the ball reaches after the set's apex, feet no more than 1 m short of the net; zone from his court x. On the 18 clips with a set: 15 found, 14 right by eye, 1 on the LEFT/MIDDLE line. The runner proposes the zone in `clips.csv`'s `proposed_direction`. Schema 0.5.0. Not committed |
 | — | Setter pose | `SetterPose` | FR-32 | **done 2026-12-16**: the setter's 17 keypoints (YOLOv8-pose, image pixels) on each frame of the second before FR-30's set contact, matched to his box by overlap. 29 of 31 frames on rally_0031, checked by eye. Schema 0.6.0. No features yet. Not committed |
+| — | Setter features | `FeatureExtractor` | FR-33 | **done 2026-12-19**: the setter's net distance (median court position 0.567-0.333 s before FR-30's contact) and shoulder-line angle to the net (FR-32's 2D shoulders projected through the floor transform, doubled-angle mean over 0.35-0.1 s), the only predictors by the developer's decision. Written to the runner's table, not the dataset. Not committed |
+| — | Direction | `DirectionClassifier` | FR-34 | **done 2026-12-19**: the net-shoulders study's class-balanced ridge, leave one match out, on the 90 reviewed sets in `corpus/reviewed_features.csv`; reproduces all 360 of the study's 100 ms predictions. Best is 38/90 against the majority's 39. Not committed |
 | — | Run harness | `RallyAnalysis` | FR-21 | not started; `tools/overlay_court.py` stands in |
 | — | Config loader | — | NFR-R4 | **done** |
 | — | Sport geometry | `CourtModel` | NFR-R5 | **done** |
@@ -605,7 +631,7 @@ including `calibrated`, `courtLines`, `rotation` and `serveContact`; exit 0 read
 
 ## 5. Config keys
 
-All 82 tunable values resolve from `config/default.yaml` (NFR-R4). No numeric
+All 92 tunable values resolve from `config/default.yaml` (NFR-R4). No numeric
 literals in stage code. The loader is `src/config`.
 
 A key set to `null` is declared but not set: reading it raises
@@ -673,6 +699,16 @@ namespace is detection tuning, not geometry.
 | `pose.window_seconds` | SetterPose | 1.0 |
 | `pose.min_confidence` | SetterPose | 0.1 |
 | `pose.min_box_overlap` | SetterPose | 0.5 |
+| `features.distance_window_start_seconds` | FeatureExtractor | 0.567 |
+| `features.distance_window_end_seconds` | FeatureExtractor | 0.333 |
+| `features.min_distance_frames` | FeatureExtractor | 3 |
+| `features.shoulder_end_seconds` | FeatureExtractor | 0.1 |
+| `features.shoulder_window_seconds` | FeatureExtractor | 0.25 |
+| `features.min_keypoint_confidence` | FeatureExtractor | 0.5 |
+| `features.min_shoulder_span_metres` | FeatureExtractor | 0.25 |
+| `features.min_shoulder_frames` | FeatureExtractor | 3 |
+| `features.min_shoulder_consistency` | FeatureExtractor | 0.6 |
+| `classify.ridge_penalty` | DirectionClassifier | 10 |
 | `set.min_reversal_pixels` | SetContactDetector | 40.0 |
 | `set.reversal_window_seconds` | SetContactDetector | 0.27 |
 | `set.max_reach_box_widths` | SetContactDetector | 0.75 |
@@ -700,7 +736,7 @@ namespace is detection tuning, not geometry.
 | `attack.max_below_box_top` | AttackDetector | 0.35 |
 | `attack.max_short_of_net_metres` | AttackDetector | 1.0 |
 
-`python -m src.config` prints this from the file: **82 keys declared, 4 not
+`python -m src.config` prints this from the file: **92 keys declared, 4 not
 set.** `tests/test_config.py` pins the table and derives both counts from it, so
 a key added without updating the table fails rather than drifting.
 
@@ -918,6 +954,27 @@ used to say FR-2's output went to FR-5 with no conversion at all.)
 | No Hartley normalisation in the solver | measured: the direct solve returns the corners to 7e-15 m and round-trips to 1.8e-14 at image magnitudes |
 | **FR-4's confidence gates FR-6/7 and no longer caps it** | decided by the developer 2026-12-14. Zero (FR-4 refused, or one frame) is unresolved, nothing fitted; any other value is unused, so confidence is the held-out agreement alone. FR-4's pixel fit capped rally_0011, checked to 0.03-0.11 m, at 0.25. Measured before choosing: against all 11 wrong courts the earlier FR-4 produced on both clips, the held-out lines alone missed by 1.3-7.2 m (tolerance 0.5) and FR-6/7 refused every one; on the 3 correct ones they missed by 0.10 m at most. A wrong labelling can fit one camera along the court's depth but not the full homography. Out-of-range `detection_confidence` raises: it is wiring |
 | An unresolved calibration becomes `None`, not a `Calibration` | `Dataset.calibration` stays unset rather than carrying a transform nobody should use |
+
+**FR-34, the direction from the features, 2026-12-19.**
+
+| Decision | Reasoning |
+|---|---|
+| **The study's model, reproduced exactly, not a new one** | the developer's choice: class-balanced ridge on one-hot targets, penalty 10 (`classify.ridge_penalty`), intercept unpenalised, fold-median fill, fold standardisation, leave one match out. Every one of the study's 360 predictions at 100 ms (four models x 90) and every pooled and per-match score reproduce. Pure Python, as the stages are |
+| **The evaluation set is versioned as `corpus/reviewed_features.csv`** | `pose-results/` is gitignored; `tools/export_reviewed.py` writes the 90 rows (the study's paired estimator at 100 ms) and refuses a non-numeric cell without touching the table |
+| **`both_missing` adds "angle missing" as an input** | FR-33's span gate drops lines pointing at the net (section 7). It moves nothing that matters: 38/90, balanced 0.412 against 0.405 |
+| No window, estimator or penalty is chosen on the 90 | the study's warning: the best of several on three matches is not an independent estimate |
+| **More clips would not improve this model** | measured 2026-12-19 by training on random shares of each fold (200 draws): balanced accuracy 0.377, 0.401, 0.411 and 0.405 at about 20, 30, 40 and 60 rows a fold, flat from 40. More clips would narrow the evaluation's uncertainty (about +-10 points at 90) and more matches would test generalisation, but the two features carry little signal |
+
+**FR-33, the setter's features, 2026-12-19.**
+
+| Decision | Reasoning |
+|---|---|
+| **The predictors are the setter's net distance and shoulder orientation only** | the developer's decision 2026-12-19, following the net-shoulders study (`pose-results/net-shoulders-90`), whose windows and gates FR-33 keeps |
+| **The 90 reviewed sets, with the study's own measurements, are the thesis's evaluation set** | decided by the developer 2026-12-19. FR-33 is the automatic version; the pipeline reaches only 31 of the 96 labelled clips (Japan - Oman stops at FR-29 or FR-4, a third of the USA clips at FR-30 or before) |
+| **The shoulder line comes from FR-32's 2D shoulders projected through the floor transform** | the developer's choice of option A over MediaPipe 3D. Two points at one height project onto the floor along a parallel line (a scaling about the point below the camera), so no depth and no camera model are needed. Measured against the study's MediaPipe 3D angles on the same frames of the 90: jitter 6.4 against 5.2 degrees frame to frame; 15-17 degrees apart where MediaPipe reads 30 or more from the net, 29 where it reads under 30 (FR-33 reads 40 against 15): unlevel shoulders, magnified about six times into depth. Not corrected. On the 12 clips where both measure at the same contact, a median 10.5 degrees apart, four 27-56 |
+| The net distance is the study's measurement | the same footpoint median: on 18 clips with the contact within a frame of the reviewed one, 0.00 m median difference, 0.14 at most |
+| `features.min_shoulder_span_metres` 0.25 | under it the two methods differ by 35-38 degrees, over it by about 20 |
+| The features go to the runner's table, not the dataset | no schema change; they are cheap to recompute |
 
 **FR-32, the setter's pose, 2026-12-16.**
 
@@ -1147,6 +1204,8 @@ which describe the retired libero-and-slots method and are kept as history.
 | **USA - Bulgaria's far players are near `detector.min_box_height_pixels`** | FR-2 on far players | after shrinking to 1280, far players measure 124-155 px against 150 (USA - Brazil's 165-196). It hurt less than feared: a far serve was found on 89 of the 98 calibrated clips that are not near serves; whether by the jump or the ball is not recorded. **Closed 2026-12-16 by the developer: no depth-aware minimum** while serves are found; far players other than the server stand between the centre line and the far baseline, where boxes are larger |
 | `scan` neither releases its capture on an exception nor checks `isOpened` | `tools/run_corpus.py` | found by the test-author 2026-12-16; `source_size` raises first through `run_clip`, so only `scan` called alone could cache 0x0. `source_size` reads the file's first frame and `scan` the rally's; equal for any constant-size video |
 | **The zone-3 triangle names the setter** | FR-10 | from the developer 2026-12-16: in rotation 3 (the developer's "zone 3": the setter in slot 3), as on USA - Bulgaria's rally_0072 and 0008, the setter, the middle and the opposite form a triangle, and finding it identifies the setter; it holds for that rotation only. Not measured or built. The triangle's shape and the moment to look for it are to be pinned down. Also from the developer: **where the ball and the setter's shoe cannot be told apart, the higher one is the ball**. On 0072 and 0008 FR-10 already names the setter (tracks 18 and 29); 0072's set was lost to the ball path taking the setter's own shoe, fixed by the rule below |
+| **A missing shoulder angle hints at a line pointing at the net** | FR-33, any classifier | the span gate drops frames whose projected shoulders lie under 0.25 m apart, which is where one shoulder hides the other from the camera: of the frames it rejects on the 90 reviewed sets, MediaPipe reads 50% at 60-90 degrees from the net, against 12% of those it keeps. So missingness carries information that median imputation discards. Found 2026-12-19 |
+| **FR-33 reads a square setter as turned** | FR-33's shoulder angle | see section 6: the floor projection assumes level shoulders. Correcting it needs depth (MediaPipe) or a height model |
 | **FR-30 can take a later set in a long rally** | FR-30, FR-31, `proposed_direction` | checked 2026-12-16 over the 41 sets FR-30 finds on the USA clips: 37 come 0.97-2.9 s after serve contact; the four at 3.87-7.93 s are later touches. USA - Brazil 0085: the first set about frame 220, by eye, has no reversal on the ball path; FR-30 took 306. 0101: the first set at 194 is the setter under another track id; FR-30 took 338, so its proposed LEFT is a later attack's. USA - Bulgaria 0104: 250 is the set, 294 the attack. 0109: the first set about frame 260-270 is missed; FR-30 took 403, so its proposed RIGHT is a later attack's. A limit on time after serve contact (none of the 37 later than 2.9 s) would refuse all four; not built |
 | **The pose model's left and right are not reliable on a setter seen from behind** | the features stage | measured 2026-12-16 at 14 USA - Brazil set contacts: the right shoulder's image x relative to the left's came out +1 on 8 and about -1 on 6, at random against the direction. Features must be symmetric in left and right (shoulder midpoint, wrist midpoint, ball against the shoulders). One such, the ball's image x against the shoulder midpoint at contact in box heights, read -0.09 to -0.24 on the LEFT sets and -0.01 to -0.05 on the RIGHT, MIDDLE spread across both: 14 clips with proposed labels, a hint, not a result |
 | The writer raises a bare `ValueError` on wrong-length keypoints, not a `DatasetError` | `src/dataset` | found by the test-author 2026-12-16; a caller catching `DatasetError` misses it |
@@ -1371,6 +1430,8 @@ being asked.
 | 2026-12-11 | **Committed and pushed as `cc032a2`** by the developer: FR-8, the libero and floor-wiper decisions, and this file. Without the `Co-Authored-By` trailer; see section 7. Suite rerun on the commit: 1325 passed. |
 | 2026-12-14 | **Committed and pushed as `42a7eab`** by the developer: FR-9's serve-receive extension, FR-10 with the runner veto, FR-29, schema 0.3.0, FR-2's far margin. Without the `Co-Authored-By` trailer; see section 7. |
 | 2026-12-14 | **Committed as `a84c591`** by the developer: FR-5's far colour and confirmed-only continuations, FR-8's past-a-team colour, FR-10 rebuilt on movement, FR-4's median-fitted lines, FR-29's choice among jumps, FR-3, FR-30 and schema 0.4.0. Without the `Co-Authored-By` trailer, the sixth such commit. |
+| 2026-12-19 | **FR-34, the direction from the features, built** (`src/classify/`), by the developer's go-ahead, on the 90 reviewed sets as the evaluation set, versioned as `corpus/reviewed_features.csv` by `tools/export_reviewed.py`. The study's model reproduced exactly (all 360 predictions). Pooled: majority 39/90, distance 38, orientation 33, both 38, both with angle-missing 38 (balanced 0.333, 0.367, 0.416, 0.405, 0.412). Learning curve flat from about 40 training rows a fold. 1 key, `classify.ridge_penalty`. `tests/test_classify.py` (137) by the test-author agent, with an independent reference model; it found an undocumented nested function failing the conventions test, NaN cells silently predicting LEFT, `score` raising a bare ValueError, and the export crashing on a bad cell (all fixed and tested). 29 mutations all killed. **4028 tests passing** (3916 + 112 skipped without OpenCV), 92 config keys with 4 unset. Not committed. |
+| 2026-12-19 | **FR-33, the setter's net distance and shoulder orientation, built** (`src/features/`), by the developer's choice of the two predictors and of option A (2D shoulders through the floor transform, no MediaPipe), with the 90 reviewed sets as the thesis's evaluation set. Measured first against the net-shoulders study (section 6). 9 `features.*` keys. The runner runs it after FR-32 and writes `net_distance`, `shoulder_angle`, `shoulder_consistency`, `shoulder_frames` to `corpus_run.csv` and an `fr33` note; no earlier column and no proposal moved over the whole corpus. Of the 41 clips with a set: a distance on 39, an angle on 25, both on 23; of the 31 labelled among them, both on 18. On rally_0031: 1.85 m short of the net, shoulder line -34.2 degrees, 7 of 8 frames. `tests/test_features.py` (230), `tests/test_config.py` (150), `tests/test_run_corpus.py` (226) by the test-author agent. 34 mutations all killed. **3887 tests passing** (3775 + 112 skipped without OpenCV), 91 config keys with 4 unset. Not committed. |
 | 2026-12-19 | **The developer's setter-pose work integrated** from `setter-pose-handoff` (now outside the repo, at `~/setter-pose-handoff`), base `c55b768` (the developer's commit of everything above, without the `Co-Authored-By` trailer, the seventh such). Per its INTEGRATION.md: 647 files copied with `--ignore-existing` and verified against SHA256SUMS (the two YOLO weights already present and identical), `existing-files.patch` (`.gitignore`: `*.task`, `/pose-results/`, `.ruff_cache/`; a "Local setter-pose branch" section at the end of this file; **96 approved set directions in `corpus/clips.csv`**, 22 LEFT, 40 MIDDLE, 34 RIGHT: 90 reviewed and the six pilot sets, none overwriting an existing label) and `portable-paths.patch`. New: `tools/pose_review/`, `tools/motion/`, `tests/test_pose_review.py` (7), `tests/test_motion.py` (4), `requirements-pose.txt`, MediaPipe `.task` models, and `pose-results/` (gitignored; the net-shoulders-90 study: 38/90 at 100 ms before contact, always-MIDDLE 39/90). `pose-results/net-shoulders-90/code/verify.py` passes and reproduces its saved results. MediaPipe and opencv-contrib-python, pinned in `requirements-pose.txt`, are not installed in `.venv`; only re-estimating poses needs them. **3632 tests passing** (3520 + 112 skipped without OpenCV). Not committed. |
 | 2026-12-16 | **FR-30 reports another player at the ball near the net as unresolved, not "no setter contact"**, by the developer's choice after measuring the setter from the ball (section 6). New key `set.max_short_of_net_metres` (4.2); FR-30 takes `court`. Over the whole corpus, as predicted from the stored datasets, 12 clips move from no setter contact to unresolved: USA - Bulgaria 0041, 0085, 0116, 0124, 0136 (sets at another track, section 7), 0158 and 0164 (a late touch and a pass, wrong), 0114 (unchecked); USA - Brazil rally_0003 (a pass at 4.17 m; the developer's ground truth is no setter contact), 0044, 0089, 0125 (unchecked). No set, attack or proposed direction moved. Then FR-30 checked for later sets: four of 41 are later touches (section 7), two of them carrying proposed directions (USA - Brazil 0101 LEFT, USA - Bulgaria 0109 RIGHT). `tests/test_setcontact.py` 178 -> 220 and the key in `tests/test_config.py` by the test-author agent. 18 mutations all killed. **3621 tests passing** (3509 + 112 skipped without OpenCV), 82 config keys with 4 unset. Not committed. By the developer: per-clip fixing stops here. |
 | 2026-12-16 | **FR-3 cuts a shoe run below another ball path**, by the developer's rule (where ball and shoe cannot be told apart, the higher is the ball) and go-ahead. Simulated first, general and at-feet forms (section 6); built in the at-feet form and run over both USA matches with `--force`, agreeing with the simulation: only rally_0072 changes (set 213, attack RIGHT, by eye; `clips.csv` gains its proposed direction, 28 in all). USA - Bulgaria sets 20 -> 21, zones 11 -> 12. Also from the developer: "zone 3" means rotation 3, where the setter, middle and opposite form a triangle (section 7, not measured). `tests/test_ball.py` 194 -> 233 by the test-author agent in two passes; it found a cut breaking the tie-break and ids, a mid-path cut hiding the ball above, and the drop note miscounting (all fixed). 23 mutations all killed. **3578 tests passing** (3466 + 112 skipped without OpenCV), 81 config keys with 4 unset. Not committed. |
