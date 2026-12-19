@@ -2673,7 +2673,7 @@ def test_the_table_leaves_posed_frames_empty_for_a_clip_that_stopped_before_fr32
 
 # -- FR-33 in the chain --------------------------------------------------------
 # run_clip runs FR-33 after FR-32 on the dataset FR-32 wrote, with the run's
-# config and court, and records net_distance, shoulder_angle,
+# config and court, and records net_distance, lateral_position, shoulder_angle,
 # shoulder_consistency and shoulder_frames in the summary and an fr33 note.
 # The features go to the summary and the table, never into the dataset file.
 
@@ -2734,6 +2734,28 @@ def test_run_clip_records_the_features_rounded_in_the_summary(paths, full_chain)
     assert on_disk == summary
 
 
+def test_run_clip_records_the_lateral_position_rounded_to_millimetres(paths, full_chain) -> None:
+    full_chain.features = feature_result(net_distance=1.0, lateral_position=4.56789)
+    summary, _ = run_full(paths, full_chain, attack_result(True, "found"))
+    assert summary["lateral_position"] == 4.568
+    on_disk = json.loads((paths.derived / "m/rally_0001" / "summary.json").read_text())
+    assert on_disk["lateral_position"] == 4.568
+
+
+def test_run_clip_keeps_a_negative_lateral_position(paths, full_chain) -> None:
+    """Past the team's left sideline is negative; the runner does not clamp it."""
+    full_chain.features = feature_result(net_distance=1.0, lateral_position=-0.4321)
+    summary, _ = run_full(paths, full_chain, attack_result(True, "found"))
+    assert summary["lateral_position"] == -0.432
+
+
+def test_run_clip_records_an_unmeasured_lateral_position_as_none(paths, full_chain) -> None:
+    full_chain.features = feature_result(is_resolved=False, notes=("no set contact",))
+    summary, _ = run_full(paths, full_chain, attack_result(True, "found"))
+    assert "lateral_position" in summary
+    assert summary["lateral_position"] is None
+
+
 def test_run_clip_records_unmeasured_features_as_empty(paths, full_chain) -> None:
     full_chain.features = feature_result(
         is_resolved=False, notes=("no set contact",), shoulder_frames=2,
@@ -2785,7 +2807,10 @@ def test_run_clip_does_not_run_fr33_when_the_near_team_serves(paths, full_chain)
     full_chain.serve = serve_result(CourtSide.NEAR, False, NEAR_SERVE_REASON)
     summary, _ = run_full(paths, full_chain, attack_result(True, "found"))
     assert "FR-33" not in full_chain.order
-    for key in ("net_distance", "shoulder_angle", "shoulder_consistency", "shoulder_frames"):
+    for key in (
+        "net_distance", "lateral_position", "shoulder_angle", "shoulder_consistency",
+        "shoulder_frames",
+    ):
         assert key not in summary
 
 
@@ -2827,20 +2852,47 @@ def test_the_real_fr33_s_reason_reaches_the_summary_with_no_set_contact(
     assert (summary["net_distance"], summary["shoulder_angle"], summary["shoulder_frames"]) == (
         None, None, 0,
     )
+    assert summary["lateral_position"] is None
 
 
-FEATURE_COLUMNS = ["net_distance", "shoulder_angle", "shoulder_consistency", "shoulder_frames"]
+FEATURE_COLUMNS = [
+    "net_distance", "lateral_position", "shoulder_angle", "shoulder_consistency", "shoulder_frames",
+]
 
 
 def test_the_table_holds_the_features(paths, runs) -> None:
     write_corpus(paths.corpus, [clip_row("m/rally_0001")])
     runs.answers["m/rally_0001"] = {
         "status": "ok", "fps": FPS, "posed_frames": 27, "net_distance": 1.235,
-        "shoulder_angle": -12.35, "shoulder_consistency": 0.988, "shoulder_frames": 7,
+        "lateral_position": 4.568, "shoulder_angle": -12.35, "shoulder_consistency": 0.988,
+        "shoulder_frames": 7,
     }
     run_main(paths)
     [row] = table_rows(paths)
-    assert [row[column] for column in FEATURE_COLUMNS] == ["1.235", "-12.35", "0.988", "7"]
+    assert [row[column] for column in FEATURE_COLUMNS] == ["1.235", "4.568", "-12.35", "0.988", "7"]
+
+
+def test_the_lateral_position_column_follows_net_distance(paths, runs) -> None:
+    write_corpus(paths.corpus, [clip_row("m/rally_0001")])
+    runs.answers["m/rally_0001"] = {"status": "ok", "fps": FPS}
+    run_main(paths)
+    with (paths.derived / "corpus_run.csv").open() as handle:
+        header = next(csv.reader(handle))
+    assert header.index("lateral_position") == header.index("net_distance") + 1
+    assert header.count("lateral_position") == 1
+
+
+def test_a_measured_distance_with_no_lateral_position_leaves_its_cell_empty(paths, runs) -> None:
+    """A summary written before the column existed holds no lateral_position."""
+    write_corpus(paths.corpus, [clip_row("m/rally_0001")])
+    runs.answers["m/rally_0001"] = {
+        "status": "ok", "fps": FPS, "net_distance": 1.235, "shoulder_angle": -12.35,
+    }
+    run_main(paths)
+    [row] = table_rows(paths)
+    assert (row["net_distance"], row["lateral_position"], row["shoulder_angle"]) == (
+        "1.235", "", "-12.35",
+    )
 
 
 def test_the_feature_columns_follow_posed_frames_and_precede_the_labels(paths, runs) -> None:
@@ -2861,4 +2913,4 @@ def test_the_table_leaves_the_features_empty_for_a_clip_that_stopped_before_fr33
     runs.answers["m/rally_0001"] = {"status": "no calibration: missing", "fps": FPS}
     run_main(paths)
     [row] = table_rows(paths)
-    assert [row[column] for column in FEATURE_COLUMNS] == ["", "", "", ""]
+    assert [row[column] for column in FEATURE_COLUMNS] == [""] * len(FEATURE_COLUMNS)

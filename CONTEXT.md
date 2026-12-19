@@ -358,18 +358,19 @@ src/
     __main__.py      `python -m src.features`                              5
     extractor.py     FeatureExtractor + FeatureResult + ConfigLike
                      + FeatureError; the setter's net distance and
-                     floor-projected shoulder line before the set        354
-    cli.py           main + describe; the composition root                87
-    README.md                                                             44
+                     floor-projected shoulder line before the set;
+                     his lateral position (2026-12-19)                   369
+    cli.py           main + describe; the composition root                88
+    README.md                                                             48
   classify/          DONE — DirectionClassifier (FR-34), added 2026-12-19
     __init__.py      exports the stage and its vocabulary                 25
     __main__.py      `python -m src.classify`                              5
     classifier.py    DirectionClassifier + FeatureRow + Scores
                      + Evaluation + score + FEATURE_SETS + ClassifyError;
                      the study's class-balanced ridge, leave one match
-                     out, pure Python                                    302
-    cli.py           main + read_rows + describe; the composition root   145
-    README.md                                                             41
+                     out, pure Python; position sets (2026-12-19)        310
+    cli.py           main + read_rows + describe; the composition root   147
+    README.md                                                             43
   runner/            RallyAnalysis — not created
 config/
   default.yaml       92 tunable values, 4 of them null
@@ -404,7 +405,7 @@ tools/
                      --overlay draws the tracks                              299
 tests/                               tests  lines
   __init__.py
-  test_courtmodel.py                   262    681
+  test_courtmodel.py                   297    768
   test_serve_receive_fixture.py        229    711
   test_rotation.py                     217   1447
   test_track.py                        275   2439
@@ -419,16 +420,16 @@ tests/                               tests  lines
   test_serve.py                        244   1773
   test_setcontact.py                   220   1664
   test_ball.py                         233   2196
-  test_run_corpus.py                   226   2864
+  test_run_corpus.py                   231   2916
   test_detect.py                        90    863
   test_conventions.py                   53    592
   test_notation.py                      28     78
   test_dataset.py                      132    937
   test_pose.py                         121   1143
-  test_features.py                     230   1129
+  test_features.py                     249   1264
   test_motion.py                         4     53
   test_pose_review.py                    7     57
-  test_classify.py                     137   1299
+  test_classify.py                     174   1652
   test_court_images.py                  11    191
   fixtures/
     __init__.py
@@ -449,7 +450,7 @@ requirements.txt     the partial pip freeze — iniconfig, packaging, pluggy,
                      2026-12-10. See section 7
 ```
 
-**4028 tests, all passing.** Without OpenCV: **3916 pass and 112 skip, no
+**4124 tests, all passing.** Without OpenCV: **4012 pass and 112 skip, no
 failures and no collection errors** — checked by uninstalling it, not by reading
 the code. Both runs in `.venv`, now a native arm64 Python 3.12.
 
@@ -963,6 +964,7 @@ used to say FR-2's output went to FR-5 with no conversion at all.)
 | **The evaluation set is versioned as `corpus/reviewed_features.csv`** | `pose-results/` is gitignored; `tools/export_reviewed.py` writes the 90 rows (the study's paired estimator at 100 ms) and refuses a non-numeric cell without touching the table |
 | **`both_missing` adds "angle missing" as an input** | FR-33's span gate drops lines pointing at the net (section 7). It moves nothing that matters: 38/90, balanced 0.412 against 0.405 |
 | No window, estimator or penalty is chosen on the 90 | the study's warning: the best of several on three matches is not an independent estimate |
+| **The setter's lateral position is a feature** | the developer's choice 2026-12-19 after measuring it: with the net distance (FR-34's `position` set, the flight-90 study's court-only model) 43/90, the only score above always-MIDDLE's 39 (LEFT 10/21, MIDDLE 31/39, RIGHT 2/30), within the +-10-point uncertainty; with the angle too (`position_orientation`) 37/90. FR-33 measures it as the median distance from the team's own left sideline over the net distance's observations (`CourtModel.distance_from_team_left`); it matches the study's `court_x` to a median 0.000 m, 0.18 at most, on 18 clips with the contact within a frame of the reviewed one. 20 of the 90 rows lack it and take the fold's median. The hitters' approach was measured and not built (section 7) |
 | **More clips would not improve this model** | measured 2026-12-19 by training on random shares of each fold (200 draws): balanced accuracy 0.377, 0.401, 0.411 and 0.405 at about 20, 30, 40 and 60 rows a fold, flat from 40. More clips would narrow the evaluation's uncertainty (about +-10 points at 90) and more matches would test generalisation, but the two features carry little signal |
 
 **FR-33, the setter's features, 2026-12-19.**
@@ -1204,6 +1206,7 @@ which describe the retired libero-and-slots method and are kept as history.
 | **USA - Bulgaria's far players are near `detector.min_box_height_pixels`** | FR-2 on far players | after shrinking to 1280, far players measure 124-155 px against 150 (USA - Brazil's 165-196). It hurt less than feared: a far serve was found on 89 of the 98 calibrated clips that are not near serves; whether by the jump or the ball is not recorded. **Closed 2026-12-16 by the developer: no depth-aware minimum** while serves are found; far players other than the server stand between the centre line and the far baseline, where boxes are larger |
 | `scan` neither releases its capture on an exception nor checks `isOpened` | `tools/run_corpus.py` | found by the test-author 2026-12-16; `source_size` raises first through `run_clip`, so only `scan` called alone could cache 0x0. `source_size` reads the file's first frame and `scan` the rally's; equal for any constant-size video |
 | **The zone-3 triangle names the setter** | FR-10 | from the developer 2026-12-16: in rotation 3 (the developer's "zone 3": the setter in slot 3), as on USA - Bulgaria's rally_0072 and 0008, the setter, the middle and the opposite form a triangle, and finding it identifies the setter; it holds for that rotation only. Not measured or built. The triangle's shape and the moment to look for it are to be pinned down. Also from the developer: **where the ball and the setter's shoe cannot be told apart, the higher one is the ball**. On 0072 and 0008 FR-10 already names the setter (tracks 18 and 29); 0072's set was lost to the ball path taking the setter's own shoe, fixed by the rule below |
+| **The hitters' approach and the setter's court position, measured on the 90 reviewed sets** | FR-33, FR-34 | 2026-12-19, by the developer's request (features 1 and 2), scored with FR-34's model, leave one match out, at the 100 ms cutoff. The setter's court position (court_x and net distance, from the developer's flight-90 study, reproduced exactly): **43/90, the best so far** (LEFT 10/21, MIDDLE 31/39, RIGHT 2/30; balanced 0.446). The hitters' approach, fixed before scoring (per third of the court, the fastest speed towards the net of a non-setter, non-libero near-side track from frames -15..-12 to -6..-3, from the pipeline's tracks, on 84 of 90 clips): 36/90 alone, 30/90 with court position, both under always-MIDDLE's 39. Descriptively the MIDDLE third's fastest approach falls from about 3.1-3.3 m/s on LEFT and MIDDLE sets to 0.79 on RIGHT sets, but tracking makes outliers (to 23 m/s) and the fastest third matches the set on 34 of 84. Not built. The flight-90 study warns that a model of which measurements were available alone scored 44/90 at 300 ms |
 | **A missing shoulder angle hints at a line pointing at the net** | FR-33, any classifier | the span gate drops frames whose projected shoulders lie under 0.25 m apart, which is where one shoulder hides the other from the camera: of the frames it rejects on the 90 reviewed sets, MediaPipe reads 50% at 60-90 degrees from the net, against 12% of those it keeps. So missingness carries information that median imputation discards. Found 2026-12-19 |
 | **FR-33 reads a square setter as turned** | FR-33's shoulder angle | see section 6: the floor projection assumes level shoulders. Correcting it needs depth (MediaPipe) or a height model |
 | **FR-30 can take a later set in a long rally** | FR-30, FR-31, `proposed_direction` | checked 2026-12-16 over the 41 sets FR-30 finds on the USA clips: 37 come 0.97-2.9 s after serve contact; the four at 3.87-7.93 s are later touches. USA - Brazil 0085: the first set about frame 220, by eye, has no reversal on the ball path; FR-30 took 306. 0101: the first set at 194 is the setter under another track id; FR-30 took 338, so its proposed LEFT is a later attack's. USA - Bulgaria 0104: 250 is the set, 294 the attack. 0109: the first set about frame 260-270 is missed; FR-30 took 403, so its proposed RIGHT is a later attack's. A limit on time after serve contact (none of the 37 later than 2.9 s) would refuse all four; not built |
@@ -1430,6 +1433,7 @@ being asked.
 | 2026-12-11 | **Committed and pushed as `cc032a2`** by the developer: FR-8, the libero and floor-wiper decisions, and this file. Without the `Co-Authored-By` trailer; see section 7. Suite rerun on the commit: 1325 passed. |
 | 2026-12-14 | **Committed and pushed as `42a7eab`** by the developer: FR-9's serve-receive extension, FR-10 with the runner veto, FR-29, schema 0.3.0, FR-2's far margin. Without the `Co-Authored-By` trailer; see section 7. |
 | 2026-12-14 | **Committed as `a84c591`** by the developer: FR-5's far colour and confirmed-only continuations, FR-8's past-a-team colour, FR-10 rebuilt on movement, FR-4's median-fitted lines, FR-29's choice among jumps, FR-3, FR-30 and schema 0.4.0. Without the `Co-Authored-By` trailer, the sixth such commit. |
+| 2026-12-19 | **The setter's lateral position added** to FR-33 (`lateral_position`, `CourtModel.distance_from_team_left`), the runner's table, `corpus/reviewed_features.csv` (from the flight-90 study's `court_x`) and FR-34 (`position`, `position_orientation`), by the developer's yes after measuring it and the hitters' approach (section 7). `position` 43/90, the only set above always-MIDDLE; with the angle 37. Over the corpus the lateral position is measured on the same 39 clips as the net distance, and no other cell of `corpus_run.csv` or `clips.csv` moved. The export tool now names the file at fault, refuses a clip missing from or repeated in the flight file, and reads only the study's clips. `tests/test_courtmodel.py` (297), `test_features.py` (249), `test_run_corpus.py` (231), `test_classify.py` (174) by the test-author agent; it found the export's KeyError escaping, a bad flight cell blamed on the study file, an unused clip able to stop the export, and the README misreading the RIGHT result (all fixed). 26 mutations all killed. **4124 tests passing** (4012 + 112 skipped without OpenCV), 92 config keys with 4 unset. Not committed. |
 | 2026-12-19 | **FR-34, the direction from the features, built** (`src/classify/`), by the developer's go-ahead, on the 90 reviewed sets as the evaluation set, versioned as `corpus/reviewed_features.csv` by `tools/export_reviewed.py`. The study's model reproduced exactly (all 360 predictions). Pooled: majority 39/90, distance 38, orientation 33, both 38, both with angle-missing 38 (balanced 0.333, 0.367, 0.416, 0.405, 0.412). Learning curve flat from about 40 training rows a fold. 1 key, `classify.ridge_penalty`. `tests/test_classify.py` (137) by the test-author agent, with an independent reference model; it found an undocumented nested function failing the conventions test, NaN cells silently predicting LEFT, `score` raising a bare ValueError, and the export crashing on a bad cell (all fixed and tested). 29 mutations all killed. **4028 tests passing** (3916 + 112 skipped without OpenCV), 92 config keys with 4 unset. Not committed. |
 | 2026-12-19 | **FR-33, the setter's net distance and shoulder orientation, built** (`src/features/`), by the developer's choice of the two predictors and of option A (2D shoulders through the floor transform, no MediaPipe), with the 90 reviewed sets as the thesis's evaluation set. Measured first against the net-shoulders study (section 6). 9 `features.*` keys. The runner runs it after FR-32 and writes `net_distance`, `shoulder_angle`, `shoulder_consistency`, `shoulder_frames` to `corpus_run.csv` and an `fr33` note; no earlier column and no proposal moved over the whole corpus. Of the 41 clips with a set: a distance on 39, an angle on 25, both on 23; of the 31 labelled among them, both on 18. On rally_0031: 1.85 m short of the net, shoulder line -34.2 degrees, 7 of 8 frames. `tests/test_features.py` (230), `tests/test_config.py` (150), `tests/test_run_corpus.py` (226) by the test-author agent. 34 mutations all killed. **3887 tests passing** (3775 + 112 skipped without OpenCV), 91 config keys with 4 unset. Not committed. |
 | 2026-12-19 | **The developer's setter-pose work integrated** from `setter-pose-handoff` (now outside the repo, at `~/setter-pose-handoff`), base `c55b768` (the developer's commit of everything above, without the `Co-Authored-By` trailer, the seventh such). Per its INTEGRATION.md: 647 files copied with `--ignore-existing` and verified against SHA256SUMS (the two YOLO weights already present and identical), `existing-files.patch` (`.gitignore`: `*.task`, `/pose-results/`, `.ruff_cache/`; a "Local setter-pose branch" section at the end of this file; **96 approved set directions in `corpus/clips.csv`**, 22 LEFT, 40 MIDDLE, 34 RIGHT: 90 reviewed and the six pilot sets, none overwriting an existing label) and `portable-paths.patch`. New: `tools/pose_review/`, `tools/motion/`, `tests/test_pose_review.py` (7), `tests/test_motion.py` (4), `requirements-pose.txt`, MediaPipe `.task` models, and `pose-results/` (gitignored; the net-shoulders-90 study: 38/90 at 100 ms before contact, always-MIDDLE 39/90). `pose-results/net-shoulders-90/code/verify.py` passes and reproduces its saved results. MediaPipe and opencv-contrib-python, pinned in `requirements-pose.txt`, are not installed in `.venv`; only re-estimating poses needs them. **3632 tests passing** (3520 + 112 skipped without OpenCV). Not committed. |

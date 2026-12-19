@@ -6,7 +6,8 @@ lives here rather than in ``__main__.py`` so the tests can call it with an argv
 list instead of a subprocess (NFR-R1).
 
 The input is a table with the columns ``clip_id``, ``match_id``, ``direction``,
-``net_distance`` and ``shoulder_angle`` (degrees), an empty cell meaning
+``net_distance`` and ``shoulder_angle`` (degrees), and optionally
+``lateral_position`` (missing throughout when absent), an empty cell meaning
 missing: by default the thesis's evaluation set, ``corpus/reviewed_features.csv``
 (``python -m tools.export_reviewed``). Every feature set is evaluated unless
 ``--features`` names some.
@@ -59,6 +60,7 @@ def read_rows(path: Path) -> list[FeatureRow]:
                         direction=record["direction"],
                         net_distance=_number(record["net_distance"]),
                         shoulder_angle=_number(record["shoulder_angle"]),
+                        lateral_position=_number(record.get("lateral_position") or ""),
                     )
                 )
             except ValueError as error:

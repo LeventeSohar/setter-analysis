@@ -420,6 +420,9 @@ def run_clip(row: dict, config, config_print: str, force: bool) -> dict:
     summary["posed_frames"] = len(pose.poses)
     features = FeatureExtractor(config, court=court).extract(dataset)
     summary["net_distance"] = None if features.net_distance is None else round(features.net_distance, 3)
+    summary["lateral_position"] = (
+        None if features.lateral_position is None else round(features.lateral_position, 3)
+    )
     summary["shoulder_angle"] = None if features.shoulder_angle is None else round(features.shoulder_angle, 2)
     summary["shoulder_consistency"] = (
         None if features.shoulder_consistency is None else round(features.shoulder_consistency, 3)
@@ -501,7 +504,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "clip_id", "status", "fr67_confidence", "tracks", "libero_found", "serve_contact",
             "setter_track", "ball_coverage", "set_contact", "set_contact_s", "setter_touched",
             "attack_contact", "attack_zone", "posed_frames",
-            "net_distance", "shoulder_angle", "shoulder_consistency", "shoulder_frames",
+            "net_distance", "lateral_position", "shoulder_angle", "shoulder_consistency", "shoulder_frames",
             "label_set_time_s", "label_rotation", "label_near_team", "label_set_direction",
         ])
         for row, s in results:
@@ -512,7 +515,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 s.get("ball_coverage"), contact,
                 None if contact is None else round(contact / s["fps"], 2),
                 s.get("setter_touched"), s.get("attack_contact"), s.get("attack_zone"),
-                s.get("posed_frames"), s.get("net_distance"), s.get("shoulder_angle"),
+                s.get("posed_frames"), s.get("net_distance"), s.get("lateral_position"), s.get("shoulder_angle"),
                 s.get("shoulder_consistency"), s.get("shoulder_frames"), row["set_time_s"], row["rotation"], row["near_team"], row["set_direction"],
             ])
     print(f"wrote {table}")

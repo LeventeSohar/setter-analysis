@@ -33,6 +33,7 @@ from typing import Optional, Sequence
 import pytest
 
 from src.config.loader import DEFAULT_CONFIG_PATH, load_config
+from src.courtmodel.model import CourtModel
 from src.dataset.io import write_dataset
 from src.dataset.schema import (
     KEYPOINT_NAMES,
@@ -435,10 +436,12 @@ def test_a_still_setter_gives_both_features() -> None:
 
 def test_the_note_states_both_features_and_their_counts() -> None:
     [note] = stage().extract(clip(standard(angle=30.0, distance=1.2))).notes
+    lateral = short_of_net(1.2).x
     assert note == (
-        f"setter track {SETTER}: net distance 1.20 m short of the net, median of "
-        f"{len(DISTANCE_OFFSETS)} observations; shoulder line +30.0 degrees from the net, "
-        f"from {len(SHOULDER_OFFSETS)} of {len(SHOULDER_OFFSETS)} frames, consistency 1.00"
+        f"setter track {SETTER}: net distance 1.20 m short of the net and {lateral:.2f} m from "
+        f"the team's left sideline, medians of {len(DISTANCE_OFFSETS)} observations; shoulder "
+        f"line +30.0 degrees from the net, from {len(SHOULDER_OFFSETS)} of "
+        f"{len(SHOULDER_OFFSETS)} frames, consistency 1.00"
     )
 
 
@@ -566,6 +569,135 @@ def test_an_observation_on_a_frame_the_clip_does_not_list_is_not_counted() -> No
         clip([obs(k, position=short_of_net(1.0)) for k in DISTANCE_OFFSETS], frame_indices=indices)
     )
     assert result.distance_frames == len(DISTANCE_OFFSETS) - 1
+
+
+# =============================================================================
+# 4b. Lateral position: across the court from the team's own left sideline
+# =============================================================================
+
+COURT_WIDTH = CourtModel().width
+"""The default court the stage builds when given none; the far side mirrors about it."""
+
+
+def across(x: float, metres: float = 1.0) -> Point:
+    """A near-side position ``metres`` short of the net and ``x`` from the camera's left."""
+    return Point(x=x, y=NET_Y - metres)
+
+
+def test_a_still_setter_s_lateral_position_is_his_distance_from_the_left() -> None:
+    result = stage().extract(clip([obs(k, position=across(2.3)) for k in DISTANCE_OFFSETS]))
+    assert result.lateral_position == pytest.approx(2.3)
+
+
+def test_the_lateral_position_is_the_median_of_an_odd_count() -> None:
+    picks = [(10, 1.0), (11, 7.5), (12, 2.0)]
+    result = stage().extract(clip([obs(k, position=across(x)) for k, x in picks]))
+    assert result.lateral_position == pytest.approx(2.0)
+
+
+def test_the_lateral_position_is_the_mean_of_the_middle_two_of_an_even_count() -> None:
+    picks = [(10, 1.0), (11, 7.5), (12, 2.0), (13, 3.0)]
+    result = stage().extract(clip([obs(k, position=across(x)) for k, x in picks]))
+    assert result.lateral_position == pytest.approx((2.0 + 3.0) / 2)
+
+
+def test_the_lateral_position_is_its_own_median_not_the_median_distance_s_observation() -> None:
+    """The observation with the median net distance (0.7 m) stands at x 1.0;
+    the median x over the three is 2.0."""
+    picks = [(10, 0.5, 2.0), (11, 3.0, 8.0), (12, 0.7, 1.0)]
+    result = stage().extract(clip([obs(k, position=across(x, d)) for k, d, x in picks]))
+    assert result.net_distance == pytest.approx(0.7)
+    assert result.lateral_position == pytest.approx(2.0)
+
+
+def test_the_lateral_position_uses_the_net_distance_s_window_only() -> None:
+    """Frames just outside the distance window, nearer and further, stand far
+    to the right; the shoulder window's frames nearest the contact too."""
+    inside = [obs(k, position=across(1.5)) for k in DISTANCE_OFFSETS]
+    outside_offsets = [DISTANCE_NEAREST_FRAMES - 1, DISTANCE_FURTHEST_FRAMES + 1] + list(
+        range(0, DISTANCE_NEAREST_FRAMES - 1)
+    )
+    outside = [obs(k, position=across(8.5)) for k in outside_offsets] * 2
+    result = stage().extract(clip(inside + outside))
+    assert result.lateral_position == pytest.approx(1.5)
+    assert result.distance_frames == len(DISTANCE_OFFSETS)
+
+
+def test_other_tracks_do_not_move_the_lateral_position() -> None:
+    others = [obs(k, track=TEAMMATE, position=across(8.0)) for k in DISTANCE_OFFSETS] * 3
+    result = stage().extract(clip([obs(k, position=across(1.0)) for k in DISTANCE_OFFSETS] + others))
+    assert result.lateral_position == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("x", [2.0, 7.25])
+def test_the_far_team_s_lateral_position_is_mirrored(x: float) -> None:
+    """The far team faces the camera: its left is the camera's right."""
+    position = Point(x=x, y=NET_Y + 1.0)
+    result = stage().extract(
+        clip([obs(k, position=position) for k in DISTANCE_OFFSETS], analysed=CourtSide.FAR)
+    )
+    assert result.lateral_position == pytest.approx(COURT_WIDTH - x)
+
+
+def test_the_lateral_position_follows_the_court_the_stage_is_given() -> None:
+    narrow = CourtModel(width=6.0)
+    position = Point(x=1.0, y=NET_Y + 1.0)
+    result = FeatureExtractor(StubConfig(SETTINGS), court=narrow).extract(
+        clip([obs(k, position=position) for k in DISTANCE_OFFSETS], analysed=CourtSide.FAR)
+    )
+    assert result.lateral_position == pytest.approx(narrow.width - 1.0)
+
+
+@pytest.mark.parametrize("x", [-0.6, COURT_WIDTH + 0.4])
+def test_a_setter_outside_the_sidelines_is_not_clamped(x: float) -> None:
+    result = stage().extract(clip([obs(k, position=across(x)) for k in DISTANCE_OFFSETS]))
+    assert result.lateral_position == pytest.approx(x)
+
+
+def test_the_lateral_position_is_measured_with_exactly_the_minimum_count() -> None:
+    picks = DISTANCE_OFFSETS[:MIN_DISTANCE_FRAMES]
+    result = stage().extract(clip([obs(k, position=across(3.3)) for k in picks]))
+    assert result.net_distance is not None
+    assert result.lateral_position == pytest.approx(3.3)
+
+
+def test_no_net_distance_means_no_lateral_position_and_the_note_does_not_give_one() -> None:
+    picks = DISTANCE_OFFSETS[: MIN_DISTANCE_FRAMES - 1]
+    result = stage().extract(clip([obs(k, position=across(3.3)) for k in picks]))
+    assert (result.net_distance, result.lateral_position) == (None, None)
+    assert "sideline" not in result.notes[0]
+    assert "no net distance:" in result.notes[0]
+
+
+def test_a_shoulder_angle_alone_gives_no_lateral_position() -> None:
+    result = shoulders_only({k: at_angle(20.0) for k in SHOULDER_OFFSETS[: MIN_SHOULDER_FRAMES + 1]})
+    assert result.is_resolved
+    assert result.lateral_position is None
+
+
+@pytest.mark.parametrize(
+    "dataset",
+    [
+        clip(standard(), contact=None),
+        clip(standard(), players=[]),
+        clip(standard(), contact=FRAME_COUNT + 5),
+        clip([]),
+    ],
+    ids=["no-set-contact", "no-setter", "contact-not-in-clip", "setter-never-seen"],
+)
+def test_every_unmeasured_net_distance_leaves_the_lateral_position_unset(dataset: Dataset) -> None:
+    result = stage().extract(dataset)
+    assert result.net_distance is None
+    assert result.lateral_position is None
+
+
+def test_the_lateral_position_is_measured_without_a_calibration() -> None:
+    """It comes from court positions the dataset already holds, as the net
+    distance does; only the shoulder line needs the transform."""
+    result = stage().extract(
+        clip([obs(k, position=across(5.5)) for k in DISTANCE_OFFSETS], transform=None)
+    )
+    assert result.lateral_position == pytest.approx(5.5)
 
 
 # =============================================================================
@@ -1028,7 +1160,8 @@ def config_file_fixture(tmp_path: Path) -> Path:
 
 
 SUMMARY_KEYS = {
-    "isResolved", "setterTrack", "netDistance", "distanceFrames", "shoulderAngle",
+    "isResolved", "setterTrack", "netDistance", "lateralPosition", "distanceFrames",
+    "shoulderAngle",
     "shoulderCos2", "shoulderSin2", "shoulderFrames", "shoulderConsistency", "notes",
 }
 
@@ -1041,6 +1174,7 @@ def test_the_cli_prints_both_features_and_exits_zero(tmp_path: Path, config_file
     assert summary["isResolved"] is True
     assert summary["setterTrack"] == SETTER
     assert summary["netDistance"] == pytest.approx(1.2)
+    assert summary["lateralPosition"] == pytest.approx(short_of_net(1.2).x)
     assert summary["distanceFrames"] == len(DISTANCE_OFFSETS)
     assert summary["shoulderAngle"] == pytest.approx(30.0)
     assert summary["shoulderCos2"] == pytest.approx(math.cos(math.radians(60.0)))
@@ -1054,6 +1188,7 @@ def test_describe_holds_every_field_of_the_result() -> None:
     result = stage().extract(clip(standard()))
     summary = describe(result)
     assert summary["netDistance"] == result.net_distance
+    assert summary["lateralPosition"] == result.lateral_position
     assert summary["shoulderAngle"] == result.shoulder_angle
     assert summary["notes"] == list(result.notes)
 

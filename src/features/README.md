@@ -10,6 +10,10 @@ Net distance
 
 The median of the setter's court position in metres short of the net over his observations from features.distance_window_start_seconds to features.distance_window_end_seconds before the contact (frames -17 to -10 at 30 fps): an approach position before the jump. Negative past the net.
 
+Lateral position
+
+The median, over the same observations, of the setter's distance from his own team's left sideline (CourtModel.distance_from_team_left): the study's court_x, added 2026-12-19 after it scored 43 of the 90 reviewed sets with the net distance, the only measure above always-MIDDLE's 39.
+
 Shoulder orientation, from 2D keypoints
 
 Two points at the same height projected through the floor homography land on a line parallel to the one joining them, so the shoulder line's direction on the court needs only FR-32's 2D shoulders and the transform. Per frame from 0.35 to 0.1 s before the contact, both shoulders at features.min_keypoint_confidence or more are projected and the frame counts when they are features.min_shoulder_span_metres apart. The angles are doubled, averaged and halved (a line has no arrow, and the pose model's left and right do not matter); kept with features.min_shoulder_frames frames and a consistency of features.min_shoulder_consistency. 0 degrees is parallel to the net, +-90 pointing at it.

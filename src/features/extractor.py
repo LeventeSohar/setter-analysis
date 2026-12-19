@@ -20,6 +20,14 @@ exactly on a frame time is kept through ``math.isclose``): an approach position 
 an airborne player's feet project metres off (CONTEXT.md section 7). Past the
 net is negative. At least ``features.min_distance_frames`` observations.
 
+Lateral position
+----------------
+The median, over the same observations, of how far across the court the
+setter stands from his own team's left sideline (``CourtModel.
+distance_from_team_left``): the study's ``court_x``, added 2026-12-19 by the
+developer's choice after it scored 43 of the 90 reviewed sets, the only
+measure above always-MIDDLE's 39. Measured whenever the net distance is.
+
 Shoulder orientation, from 2D keypoints
 ---------------------------------------
 Two points at the same height, projected through the floor homography, land on
@@ -54,8 +62,8 @@ unreliable left and right (CONTEXT.md section 7) do not either.
 
 What it reports
 ---------------
-Each feature is measured or not on its own: ``net_distance`` and
-``shoulder_angle`` (with ``shoulder_cos2`` and ``shoulder_sin2``, the doubled
+Each feature is measured or not on its own: ``net_distance`` (with
+``lateral_position``) and ``shoulder_angle`` (with ``shoulder_cos2`` and ``shoulder_sin2``, the doubled
 angle's cosine and sine, the form a classifier should take) are None when not
 measured, and the notes say why. Resolved when either was measured.
 Unresolved, saying why: no set contact, not exactly one analysed-side SETTER, or
@@ -121,6 +129,7 @@ class FeatureResult:
     notes: tuple[str, ...]
     setter_track: Optional[int] = None
     net_distance: Optional[float] = None
+    lateral_position: Optional[float] = None
     distance_frames: int = 0
     shoulder_angle: Optional[float] = None
     shoulder_cos2: Optional[float] = None
@@ -198,11 +207,16 @@ class FeatureExtractor:
             if _within(before[o.frame_index], self._distance_end, self._distance_start)
         ]
         distances = sorted(self._short_of_net(o.court_position, team.side) for o in in_distance)
-        net_distance = _median(distances) if len(distances) >= self._min_distance_frames else None
+        laterals = sorted(
+            self._court.distance_from_team_left(o.court_position, team.side) for o in in_distance
+        )
+        enough = len(distances) >= self._min_distance_frames
+        net_distance = _median(distances) if enough else None
+        lateral = _median(laterals) if enough else None
         distance_note = (
-            f"net distance {net_distance:.2f} m short of the net, median of {len(distances)} "
-            f"observations"
-            if net_distance is not None
+            f"net distance {net_distance:.2f} m short of the net and {lateral:.2f} m from the "
+            f"team's left sideline, medians of {len(distances)} observations"
+            if enough
             else f"no net distance: {len(distances)} setter observations from "
             f"{self._distance_start:g} to {self._distance_end:g} s before the contact, "
             f"{self._min_distance_frames} needed"
@@ -249,6 +263,7 @@ class FeatureExtractor:
             notes=(f"setter track {setter}: {distance_note}; {shoulder_note}",),
             setter_track=setter,
             net_distance=net_distance,
+            lateral_position=lateral,
             distance_frames=len(distances),
             shoulder_angle=angle,
             shoulder_cos2=math.cos(math.radians(2 * angle)) if angle is not None else None,

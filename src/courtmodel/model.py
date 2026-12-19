@@ -184,6 +184,17 @@ class CourtModel:
         band = self._band_from_team_left(position.x, side)
         return (AttackZone.LEFT, AttackZone.MIDDLE, AttackZone.RIGHT)[band]
 
+    def distance_from_team_left(self, position: Point, side: CourtSide) -> float:
+        """Return metres across the court from a side's own left sideline.
+
+        The team's left faces the net: the camera's left for the near side,
+        its right for the far side. Not clamped: past the left sideline is
+        negative, past the right more than ``width``.
+        """
+        if side is CourtSide.NEAR:
+            return position.x
+        return self.width - position.x
+
     def slot_at(self, position: Point, side: CourtSide) -> int:
         band = self._band_from_team_left(position.x, side)
         row = _FRONT_ROW_BY_BAND if self.is_front_row(position) else _BACK_ROW_BY_BAND

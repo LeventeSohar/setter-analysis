@@ -8,7 +8,7 @@ The net-shoulders study's, reproduced exactly: class-balanced ridge regression o
 
 Feature sets
 
-majority (no input), distance, orientation (the doubled angle's cosine and sine), both, and both_missing, which adds 1 where the angle is missing: FR-33's span gate drops frames where one shoulder hides the other, half of them a line 60-90 degrees from the net, so a missing angle carries information.
+majority (no input), distance, orientation (the doubled angle's cosine and sine), both, position (net distance and the setter's lateral position, the flight-90 study's court-only model; added 2026-12-19), position_orientation (those and the angle), and both_missing, which adds 1 where the angle is missing: FR-33's span gate drops frames where one shoulder hides the other, half of them a line 60-90 degrees from the net, so a missing angle carries information.
 
 Results on the 90 (2026-12-19)
 
@@ -18,8 +18,10 @@ distance	38/90	0.367	0.323
 orientation	33/90	0.416	0.318
 both	38/90	0.405	0.404
 both_missing	38/90	0.412	0.410
+position	43/90	0.446	0.393
+position_orientation	37/90	0.403	0.401
 
-No set beats the majority's raw count. With 90 rows a 95% interval on an accuracy is about +-10 points.
+Only position beats the majority's raw count, by four rows, and it gets 2 of the 30 RIGHT sets right. 20 of the 90 rows have no lateral position (no calibration, or too few footpoints) and take the training fold's median, so its score leans partly on that fill. With 90 rows a 95% interval on an accuracy is about +-10 points.
 
 What it deliberately does not do
 
@@ -28,7 +30,7 @@ It measures no feature (FR-33 or the study), and chooses no window, estimator or
 CLI
 python -m src.classify [table.csv] [--features both both_missing] [--config path] [--output summary.json]
 
-The table needs clip_id, match_id, direction, net_distance and shoulder_angle (degrees, empty for missing). Exit 0 when evaluated, 1 when the table or config would not load or the rows cannot be evaluated (a direction not in the three, a cell that is not a finite number, fewer than two matches, a training fold missing a direction), 2 for an unknown argument or feature set (argparse).
+The table needs clip_id, match_id, direction, net_distance and shoulder_angle (degrees, empty for missing), and may have lateral_position. Exit 0 when evaluated, 1 when the table or config would not load or the rows cannot be evaluated (a direction not in the three, a cell that is not a finite number, fewer than two matches, a training fold missing a direction), 2 for an unknown argument or feature set (argparse).
 
 Config
 Key	Meaning

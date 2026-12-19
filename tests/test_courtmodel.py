@@ -110,6 +110,93 @@ def test_zone_of_clamps_positions_outside_the_side_lines(court):
     assert court.zone_of(Point(11.0, 7.0), NEAR) is AttackZone.RIGHT
 
 
+#distance from a team's own left sideline
+
+ZONES_FROM_LEFT = (AttackZone.LEFT, AttackZone.MIDDLE, AttackZone.RIGHT)
+# Fractions of the way across a band; none on a band's edge, where the far
+# side's banding and a floor of its distance round the opposite ways.
+INSIDE_BAND = (0.1, 0.5, 0.9)
+
+
+def _sideline_x(court, line):
+    start, end = court.line_endpoints(line)
+    assert start.x == end.x
+    return start.x
+
+
+def test_the_near_team_s_left_sideline_is_zero_from_its_left(court):
+    x = _sideline_x(court, CourtLine.LEFT_SIDELINE)
+    assert court.distance_from_team_left(Point(x, 4.0), NEAR) == pytest.approx(0.0)
+
+
+def test_the_near_team_s_right_sideline_is_the_width_from_its_left(court):
+    x = _sideline_x(court, CourtLine.RIGHT_SIDELINE)
+    assert court.distance_from_team_left(Point(x, 4.0), NEAR) == pytest.approx(court.width)
+
+
+def test_the_far_team_s_left_sideline_is_the_camera_s_right(court):
+    """The far team faces the camera, so its left is at x = width."""
+    x = _sideline_x(court, CourtLine.RIGHT_SIDELINE)
+    assert court.distance_from_team_left(Point(x, 14.0), FAR) == pytest.approx(0.0)
+    left = _sideline_x(court, CourtLine.LEFT_SIDELINE)
+    assert court.distance_from_team_left(Point(left, 14.0), FAR) == pytest.approx(court.width)
+
+
+@pytest.mark.parametrize("past", [0.4, 2.0])
+def test_past_the_team_s_left_sideline_is_negative_not_clamped(court, past):
+    assert court.distance_from_team_left(Point(-past, 4.0), NEAR) == pytest.approx(-past)
+    assert court.distance_from_team_left(Point(court.width + past, 14.0), FAR) == pytest.approx(-past)
+
+
+@pytest.mark.parametrize("past", [0.4, 2.0])
+def test_past_the_team_s_right_sideline_is_more_than_the_width(court, past):
+    assert court.distance_from_team_left(Point(court.width + past, 4.0), NEAR) == pytest.approx(
+        court.width + past
+    )
+    assert court.distance_from_team_left(Point(-past, 14.0), FAR) == pytest.approx(court.width + past)
+
+
+@pytest.mark.parametrize("x", [-1.0, 0.0, 2.2, 4.5, 8.1, 9.0, 10.5])
+def test_the_two_sides_distances_are_mirror_images(court, x):
+    """One point measured from both teams' lefts spans the whole width."""
+    position = Point(x, 9.5)
+    near = court.distance_from_team_left(position, NEAR)
+    far = court.distance_from_team_left(position, FAR)
+    assert near + far == pytest.approx(court.width)
+
+
+@pytest.mark.parametrize("side", [NEAR, FAR])
+def test_the_distance_from_the_left_ignores_depth(court, side):
+    """Across the court only: the side is the team asked about, not the half
+    the point stands in, and a point behind either baseline counts the same."""
+    readings = {
+        court.distance_from_team_left(Point(2.7, y), side)
+        for y in (-3.0, 0.0, 4.0, court.net_y, 14.0, court.length + 3.0)
+    }
+    assert len(readings) == 1
+
+
+@pytest.mark.parametrize("side", [NEAR, FAR])
+@pytest.mark.parametrize("band", range(3))
+@pytest.mark.parametrize("fraction", INSIDE_BAND)
+def test_the_distance_falls_in_the_band_zone_of_names(court, side, band, fraction):
+    """Inside the court, the band zone_of gives is the distance from the team's
+    left divided by the zone width, rounded down, for both teams."""
+    from_left = (band + fraction) * court.zone_width
+    x = from_left if side is NEAR else court.width - from_left
+    position = Point(x, 4.0 if side is NEAR else 14.0)
+    distance = court.distance_from_team_left(position, side)
+    assert distance == pytest.approx(from_left)
+    assert ZONES_FROM_LEFT[int(distance // court.zone_width)] is court.zone_of(position, side)
+
+
+def test_the_distance_follows_the_court_it_is_asked_of():
+    """The far side mirrors about the court's own width, not 9 m."""
+    narrow = CourtModel(width=6.0)
+    assert narrow.distance_from_team_left(Point(1.0, 14.0), FAR) == pytest.approx(5.0)
+    assert narrow.distance_from_team_left(Point(1.0, 4.0), NEAR) == pytest.approx(1.0)
+
+
 #Rotation slots 
 
 

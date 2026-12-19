@@ -88,9 +88,10 @@ def row(
     direction: str,
     distance: Optional[float] = None,
     angle: Optional[float] = None,
+    lateral: Optional[float] = None,
 ) -> FeatureRow:
     """Return one feature row."""
-    return FeatureRow(clip, match, direction, distance, angle)
+    return FeatureRow(clip, match, direction, distance, angle, lateral)
 
 
 def train_rows(
@@ -664,11 +665,88 @@ def test_equal_outputs_go_to_the_first_direction():
 # ----------------------------------------------------------------------------
 
 
-def test_the_feature_sets_are_the_studys_four_and_both_missing():
-    assert set(FEATURE_SETS) == {"majority", "distance", "orientation", "both", "both_missing"}
+def test_the_feature_sets_are_the_studys_four_both_missing_and_the_two_position_sets():
+    assert set(FEATURE_SETS) == {
+        "majority", "distance", "orientation", "both", "both_missing",
+        "position", "position_orientation",
+    }
     assert FEATURE_SETS["majority"] == ()
     assert FEATURE_SETS["both"] == FEATURE_SETS["distance"] + FEATURE_SETS["orientation"]
     assert FEATURE_SETS["both_missing"] == FEATURE_SETS["both"] + ("angle_missing",)
+
+
+def test_position_is_the_net_distance_and_the_lateral_position():
+    """The flight-90 study's court-only model, as the docstring names it."""
+    assert FEATURE_SETS["position"] == FEATURE_SETS["distance"] + ("lateral_position",)
+
+
+def test_position_orientation_is_position_and_the_angle():
+    assert FEATURE_SETS["position_orientation"] == (
+        FEATURE_SETS["position"] + FEATURE_SETS["orientation"]
+    )
+
+
+def test_only_the_position_sets_read_the_lateral_position():
+    readers = {name for name, inputs in FEATURE_SETS.items() if "lateral_position" in inputs}
+    assert readers == {"position", "position_orientation"}
+
+
+def test_a_row_s_lateral_position_is_missing_unless_given():
+    assert FeatureRow("c", "m", LEFT, 1.0, 2.0).lateral_position is None
+    assert FeatureRow("c", "m", LEFT, 1.0, 2.0).inputs(("lateral_position",)) == [None]
+
+
+def test_the_lateral_position_input_is_the_value_as_given():
+    assert row("c", "m", LEFT, 1.0, None, 3.25).inputs(("lateral_position", "net_distance")) == [
+        3.25, 1.0,
+    ]
+
+
+def test_a_missing_lateral_position_does_not_set_angle_missing():
+    assert row("c", "m", LEFT, 1.0, 10.0, None).inputs(("angle_missing",)) == [0.0]
+
+
+def test_the_position_set_learns_from_the_lateral_position():
+    """The net distance is the same everywhere, so only the lateral position
+    can tell the directions apart; it does, as the reference says."""
+    laterals = [1.0, 4.5, 8.0, 1.5, 4.0, 7.5]
+    directions = [LEFT, MIDDLE, RIGHT, LEFT, MIDDLE, RIGHT]
+    train = [
+        row(f"{TRAIN}/t{i}", TRAIN, d, 1.0, None, x)
+        for i, (d, x) in enumerate(zip(directions, laterals))
+    ]
+    probe_laterals = [1.2, 4.6, 7.9]
+    probe = [
+        row(f"{PROBE}/p{i}", PROBE, d, 1.0, None, x)
+        for i, (d, x) in enumerate(zip(DIRECTIONS, probe_laterals))
+    ]
+    expected = reference_labels(
+        [[1.0, x] for x in laterals], directions, [[1.0, x] for x in probe_laterals], PENALTY
+    )
+    # A linear model on one varying input cannot put MIDDLE between the two
+    # (as with the distance above); the ends are what the input decides.
+    assert (expected[0], expected[-1]) == (LEFT, RIGHT)
+    assert probe_predictions(train, probe, "position") == expected
+    assert set(probe_predictions(train, probe, "distance")) == {LEFT}, (
+        "without the lateral position every output ties"
+    )
+
+
+def test_a_missing_lateral_position_takes_the_training_folds_median():
+    laterals = [1.0, 4.5, 8.0, 1.5, 4.0, 7.5]
+    directions = [LEFT, MIDDLE, RIGHT, LEFT, MIDDLE, RIGHT]
+    train = [
+        row(f"{TRAIN}/t{i}", TRAIN, d, 1.0, None, x)
+        for i, (d, x) in enumerate(zip(directions, laterals))
+    ]
+    median = statistics.median(laterals)
+
+    def probe_at(x: Optional[float]) -> list[FeatureRow]:
+        return [row(f"{PROBE}/p{i}", PROBE, d, 1.0, None, x) for i, d in enumerate(DIRECTIONS)]
+
+    assert probe_predictions(train, probe_at(None), "position") == probe_predictions(
+        train, probe_at(median), "position"
+    )
 
 
 @pytest.mark.parametrize("angle, reverse", [(90.0, -90.0), (30.0, -150.0), (-60.0, 120.0), (0.0, 180.0)])
@@ -991,6 +1069,71 @@ def test_extra_columns_are_ignored(tmp_path):
     assert cli.read_rows(table) == [FeatureRow("a/1", "a", LEFT, 1.25, -7.0)]
 
 
+WITH_LATERAL = TABLE_COLUMNS + ("lateral_position",)
+
+
+def test_a_lateral_position_column_is_read_when_present(tmp_path):
+    table = write_table(
+        tmp_path / "t.csv",
+        [("a/1", "a", LEFT, "1.25", "-7", "3.5"), ("a/2", "a", RIGHT, "1", "2", "")],
+        WITH_LATERAL,
+    )
+    assert cli.read_rows(table) == [
+        FeatureRow("a/1", "a", LEFT, 1.25, -7.0, 3.5),
+        FeatureRow("a/2", "a", RIGHT, 1.0, 2.0, None),
+    ]
+
+
+def test_a_lateral_position_column_is_read_wherever_it_stands(tmp_path):
+    columns = ("lateral_position",) + TABLE_COLUMNS
+    table = write_table(tmp_path / "t.csv", [("-0.5", "a/1", "a", LEFT, "1", "2")], columns)
+    (only,) = cli.read_rows(table)
+    assert only.lateral_position == -0.5
+
+
+def test_without_a_lateral_position_column_it_is_missing_throughout(tmp_path):
+    rows = cli.read_rows(small_table(tmp_path / "t.csv"))
+    assert len(rows) == 6
+    assert all(r.lateral_position is None for r in rows)
+
+
+def test_the_position_sets_evaluate_on_a_table_without_the_column(tmp_path, config_file, capsys):
+    """Missing throughout, the fold fills it with 0, a constant: position then
+    answers as the distance set does."""
+    table = small_table(tmp_path / "t.csv")
+    args = [str(table), "--config", str(config_file), "--features", "distance", "position"]
+    assert cli.main(args) == cli.EXIT_EVALUATED
+    distance, position = json.loads(capsys.readouterr().out)
+    assert position["featureSet"] == "position"
+    assert position["predictions"] == distance["predictions"]
+
+
+@pytest.mark.parametrize("cell", ["nan", "inf", "-inf", " infinity "])
+def test_a_non_finite_lateral_position_is_refused_with_its_line(tmp_path, cell: str):
+    table = write_table(
+        tmp_path / "t.csv",
+        [("a/1", "a", LEFT, "1", "2", "4"), ("a/2", "a", MIDDLE, "1", "2", cell)],
+        WITH_LATERAL,
+    )
+    with pytest.raises(
+        ClassifyError,
+        match=re.escape(f"{table} line 3: {cell!r} is not a finite number; leave the cell empty for missing"),
+    ):
+        cli.read_rows(table)
+
+
+def test_a_lateral_position_that_is_not_a_number_is_refused_with_its_line(tmp_path):
+    table = write_table(tmp_path / "t.csv", [("a/1", "a", LEFT, "1", "2", "wide")], WITH_LATERAL)
+    with pytest.raises(ClassifyError, match=re.escape(f"{table} line 2:") + ".*'wide'"):
+        cli.read_rows(table)
+
+
+def test_a_blank_lateral_position_reads_as_missing(tmp_path):
+    table = write_table(tmp_path / "t.csv", [("a/1", "a", LEFT, "1", "2", "   ")], WITH_LATERAL)
+    (only,) = cli.read_rows(table)
+    assert only.lateral_position is None
+
+
 def test_a_table_with_no_rows_is_refused(tmp_path, config_file, capsys):
     table = write_table(tmp_path / "t.csv", [])
     assert cli.main([str(table), "--config", str(config_file)]) == cli.EXIT_FAILED
@@ -1086,10 +1229,47 @@ def test_the_shipped_config_on_the_shipped_table_gives_the_readmes_table(feature
     assert round(evaluation.pooled.macro_f1, 3) == macro_f1
 
 
-def test_no_feature_set_beats_the_majoritys_raw_count():
-    """The README's own conclusion, checked rather than restated."""
+# The README's conclusion: "Only position beats the majority's raw count, by
+# four rows, and it gets 2 of the 30 RIGHT sets right".
+POSITION_LEAD_ROWS = 4
+POSITION_RIGHT_CORRECT = 2
+
+
+def test_only_position_beats_the_majoritys_raw_count_by_four_rows():
+    """The README's own conclusion, checked against its table rather than restated."""
     results = readme_results()
-    assert all(correct <= results["majority"][0] for correct, *_ in results.values())
+    majority = results["majority"][0]
+    beating = {name for name, (correct, *_) in results.items() if correct > majority}
+    assert beating == {"position"}
+    assert results["position"][0] - majority == POSITION_LEAD_ROWS
+
+
+def test_position_gets_two_of_the_thirty_right_sets_on_the_shipped_table():
+    from src.config.loader import DEFAULT_CONFIG_PATH, load_config
+
+    stage = DirectionClassifier(load_config(DEFAULT_CONFIG_PATH))
+    evaluation = stage.evaluate(cli.read_rows(SHIPPED_TABLE), "position")
+    right = DIRECTIONS.index(RIGHT)
+    assert sum(evaluation.pooled.confusion[right]) == SHIPPED_COUNTS[RIGHT]
+    assert evaluation.pooled.confusion[right][right] == POSITION_RIGHT_CORRECT
+
+
+def test_the_readme_s_count_of_rows_without_a_lateral_position_is_the_shipped_table_s():
+    hit = re.search(r"(\d+) of the (\d+) rows have no lateral position", README.read_text(encoding="utf-8"))
+    assert hit, "the README no longer states how many rows lack a lateral position"
+    rows = cli.read_rows(SHIPPED_TABLE)
+    assert int(hit.group(2)) == len(rows)
+    assert int(hit.group(1)) == sum(r.lateral_position is None for r in rows)
+
+
+def test_the_shipped_table_carries_a_lateral_position():
+    """Without the column every position row would read as missing and the
+    position sets would score as the distance set does."""
+    with SHIPPED_TABLE.open(newline="", encoding="utf-8") as handle:
+        header = next(csv.reader(handle))
+    assert header == list(export_reviewed.COLUMNS)
+    rows = cli.read_rows(SHIPPED_TABLE)
+    assert any(r.lateral_position is not None for r in rows)
 
 
 def test_the_cli_with_no_arguments_evaluates_the_shipped_table(capsys):
@@ -1140,17 +1320,56 @@ def test_the_studys_saved_scores_reproduce(study_results: Path):
 MEASUREMENT_COLUMNS = ("id", "clip", "match", "direction", "ms", "source", "distance_m", "angle_deg")
 
 
+FLIGHT_COLUMNS = ("ms", "id", "clip", "direction", "net_distance", "court_x")
+LATERAL = "4.5"
+"""Every synthetic clip's ``court_x`` at the cutoff unless a test says otherwise."""
+FLIGHT_NAME = "flight/rally_features.csv"
+"""The flight file's path relative to the fixture's root, as the tool names it."""
+STUDY_NAME = "study/measurements.csv"
+
+
 @pytest.fixture
 def export_paths(tmp_path, monkeypatch) -> tuple[Path, Path]:
-    """Point the tool at a synthetic study and a table under a temporary root."""
+    """Point the tool at a synthetic study and a table under a temporary root.
+
+    The flight file is written from the study file when ``main`` runs, one
+    cutoff row per clip at ``LATERAL``, unless a test wrote one itself.
+    """
     study = tmp_path / "study" / "measurements.csv"
     study.parent.mkdir()
+    flight = tmp_path / "flight" / "rally_features.csv"
+    flight.parent.mkdir()
     table = tmp_path / "corpus" / "reviewed_features.csv"
     table.parent.mkdir()
     monkeypatch.setattr(export_reviewed, "ROOT", tmp_path)
     monkeypatch.setattr(export_reviewed, "STUDY", study)
+    monkeypatch.setattr(export_reviewed, "FLIGHT", flight)
     monkeypatch.setattr(export_reviewed, "TABLE", table)
+    real_write = export_reviewed._write
+
+    def write_with_flight() -> int:
+        if not flight.exists():
+            with study.open(newline="") as handle:
+                clips = sorted({r["clip"] for r in csv.DictReader(handle)})
+            write_flight(flight, [flight_row(c, LATERAL) for c in clips])
+        return real_write()
+
+    monkeypatch.setattr(export_reviewed, "_write", write_with_flight)
     return study, table
+
+
+def write_flight(path: Path, rows: Sequence[dict[str, str]]) -> None:
+    with path.open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=FLIGHT_COLUMNS)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def flight_row(clip: str, court_x: str, ms: str = "100") -> dict[str, str]:
+    return {
+        "ms": ms, "id": "X", "clip": clip, "direction": "?", "net_distance": "99",
+        "court_x": court_x,
+    }
 
 
 def write_measurements(path: Path, rows: Sequence[dict[str, str]]) -> None:
@@ -1190,8 +1409,8 @@ def test_the_export_keeps_the_primary_cutoff_and_estimator_only(export_paths, ca
     written = read_table(table)
     assert written[0] == list(export_reviewed.COLUMNS)
     assert written[1:] == [
-        ["m-a/rally_0002", "m-a", "L01", LEFT, "1.5", "-20.5"],
-        ["m-b/rally_0001", "m-b", "R01", RIGHT, "0.25", "45"],
+        ["m-a/rally_0002", "m-a", "L01", LEFT, "1.5", LATERAL, "-20.5"],
+        ["m-b/rally_0001", "m-b", "R01", RIGHT, "0.25", LATERAL, "45"],
     ]
     assert "wrote 2 rows to corpus/reviewed_features.csv" in capsys.readouterr().out
 
@@ -1217,7 +1436,8 @@ def test_the_export_writes_a_missing_or_non_finite_value_as_an_empty_cell(export
     study, table = export_paths
     write_measurements(study, [measurement("L01", "a/r1", LEFT, CUT, SRC, cell, cell)])
     export_reviewed.main()
-    assert read_table(table)[1][4:] == ["", ""]
+    written = dict(zip(export_reviewed.COLUMNS, read_table(table)[1]))
+    assert (written["net_distance"], written["shoulder_angle"]) == ("", "")
 
 
 def test_the_export_writes_finite_numbers_as_written():
@@ -1237,8 +1457,8 @@ def test_the_exported_table_reads_back_into_the_stage(export_paths):
     )
     export_reviewed.main()
     assert cli.read_rows(table) == [
-        FeatureRow("a/r1", "a", LEFT, 1.5, None),
-        FeatureRow("a/r2", "a", MIDDLE, None, 30.0),
+        FeatureRow("a/r1", "a", LEFT, 1.5, None, float(LATERAL)),
+        FeatureRow("a/r2", "a", MIDDLE, None, 30.0, float(LATERAL)),
     ]
 
 
@@ -1257,7 +1477,8 @@ def test_the_export_refuses_a_cell_that_is_not_a_number_naming_the_study(export_
     write_measurements(study, [measurement("L01", "a/r1", LEFT, CUT, SRC, "1", "2"), bad])
     assert export_reviewed.main() == 1
     printed = capsys.readouterr().out
-    assert "error: study/measurements.csv holds a cell that is not a number" in printed
+    assert f"error: {STUDY_NAME} holds a cell that is not a number:" in printed
+    assert FLIGHT_NAME not in printed
     assert "n/a" in printed
     assert "wrote" not in printed
 
@@ -1291,9 +1512,141 @@ def test_a_bad_cell_outside_the_cutoff_does_not_stop_the_export(export_paths):
     assert len(read_table(table)) == 2
 
 
-def test_the_shipped_table_is_what_the_export_writes(study_results: Path, tmp_path, monkeypatch):
+def test_the_lateral_column_stands_between_net_distance_and_shoulder_angle():
+    columns = export_reviewed.COLUMNS
+    assert columns.index("lateral_position") == columns.index("net_distance") + 1
+    assert columns.index("shoulder_angle") == columns.index("lateral_position") + 1
+
+
+def test_the_lateral_position_is_the_flight_file_s_court_x_for_the_same_clip(export_paths):
+    """Each clip's own court_x at the cutoff, whatever order the flight file
+    holds them in, and not another cutoff's."""
+    study, table = export_paths
+    write_measurements(
+        study,
+        [
+            measurement("L01", "a/r1", LEFT, CUT, SRC, "1", "2"),
+            measurement("R01", "b/r7", RIGHT, CUT, SRC, "1", "2"),
+        ],
+    )
+    write_flight(
+        export_reviewed.FLIGHT,
+        [
+            flight_row("b/r7", "7.25"),
+            flight_row("a/r1", "8.8", ms="300"),
+            flight_row("a/r1", "1.75"),
+            flight_row("b/r7", "0.1", ms="200"),
+            flight_row("z/unused", "5"),
+        ],
+    )
+    assert export_reviewed.main() == 0
+    lateral = {r[0]: dict(zip(export_reviewed.COLUMNS, r))["lateral_position"] for r in read_table(table)[1:]}
+    assert lateral == {"a/r1": "1.75", "b/r7": "7.25"}
+
+
+@pytest.mark.parametrize("cell", ["", "nan", "inf", "-inf", "NaN"])
+def test_a_missing_or_non_finite_court_x_is_an_empty_lateral_cell(export_paths, cell: str):
+    study, table = export_paths
+    write_measurements(study, [measurement("L01", "a/r1", LEFT, CUT, SRC, "1.5", "-3")])
+    write_flight(export_reviewed.FLIGHT, [flight_row("a/r1", cell)])
+    assert export_reviewed.main() == 0
+    written = dict(zip(export_reviewed.COLUMNS, read_table(table)[1]))
+    assert (written["net_distance"], written["lateral_position"], written["shoulder_angle"]) == (
+        "1.5", "", "-3",
+    )
+
+
+def test_a_study_clip_with_no_flight_row_is_refused_naming_the_flight_file(export_paths, capsys):
+    """Every clip without a row is named, sorted; a row at another cutoff does
+    not count. The table is left as it was."""
+    study, table = export_paths
+    table.write_text("the previous table\n")
+    write_measurements(
+        study,
+        [
+            measurement("M02", "z/r9", MIDDLE, CUT, SRC, "1", "2"),
+            measurement("L01", "a/r1", LEFT, CUT, SRC, "1", "2"),
+            measurement("M01", "a/r2", MIDDLE, CUT, SRC, "1", "2"),
+        ],
+    )
+    write_flight(export_reviewed.FLIGHT, [flight_row("a/r1", "3"), flight_row("a/r2", "3", ms="300")])
+    assert export_reviewed.main() == 1
+    printed = capsys.readouterr().out
+    assert f"error: {FLIGHT_NAME} has no {CUT} ms row for a/r2, z/r9" in printed
+    assert "wrote" not in printed
+    assert table.read_text() == "the previous table\n"
+
+
+def test_two_cutoff_rows_for_a_used_clip_are_refused_naming_the_clip(export_paths, capsys):
+    study, table = export_paths
+    table.write_text("the previous table\n")
+    write_measurements(study, [measurement("L01", "a/r1", LEFT, CUT, SRC, "1", "2")])
+    write_flight(export_reviewed.FLIGHT, [flight_row("a/r1", "3"), flight_row("a/r1", "3")])
+    assert export_reviewed.main() == 1
+    printed = capsys.readouterr().out
+    assert f"error: {FLIGHT_NAME} has two {CUT} ms rows for a/r1" in printed
+    assert table.read_text() == "the previous table\n"
+
+
+def test_two_rows_for_a_clip_at_different_cutoffs_or_for_an_unused_clip_are_accepted(export_paths):
+    study, table = export_paths
+    write_measurements(study, [measurement("L01", "a/r1", LEFT, CUT, SRC, "1", "2")])
+    write_flight(
+        export_reviewed.FLIGHT,
+        [
+            flight_row("a/r1", "3"), flight_row("a/r1", "8", ms="300"),
+            flight_row("z/unused", "5"), flight_row("z/unused", "6"),
+        ],
+    )
+    assert export_reviewed.main() == 0
+    assert dict(zip(export_reviewed.COLUMNS, read_table(table)[1]))["lateral_position"] == "3"
+
+
+@pytest.mark.parametrize("ms", [CUT, "300"])
+def test_a_bad_cell_for_a_clip_the_study_does_not_hold_does_not_stop_the_export(export_paths, ms):
+    study, table = export_paths
+    write_measurements(study, [measurement("L01", "a/r1", LEFT, CUT, SRC, "1", "2")])
+    write_flight(export_reviewed.FLIGHT, [flight_row("a/r1", "3"), flight_row("z/unused", "n/a", ms=ms)])
+    assert export_reviewed.main() == 0
+    assert len(read_table(table)) == 2
+
+
+def test_a_bad_cell_at_another_cutoff_of_a_used_clip_does_not_stop_the_export(export_paths):
+    study, table = export_paths
+    write_measurements(study, [measurement("L01", "a/r1", LEFT, CUT, SRC, "1", "2")])
+    write_flight(export_reviewed.FLIGHT, [flight_row("a/r1", "3"), flight_row("a/r1", "n/a", ms="300")])
+    assert export_reviewed.main() == 0
+
+
+def test_a_court_x_that_is_not_a_number_is_refused_naming_the_flight_file(export_paths, capsys):
+    study, table = export_paths
+    table.write_text("the previous table\n")
+    write_measurements(study, [measurement("L01", "a/r1", LEFT, CUT, SRC, "1", "2")])
+    write_flight(export_reviewed.FLIGHT, [flight_row("a/r1", "wide")])
+    assert export_reviewed.main() == 1
+    printed = capsys.readouterr().out
+    assert f"error: {FLIGHT_NAME} holds a cell that is not a number:" in printed
+    assert STUDY_NAME not in printed
+    assert "wide" in printed
+    assert "wrote" not in printed
+    assert table.read_text() == "the previous table\n"
+
+
+@pytest.fixture
+def flight_results() -> Path:
+    """The flight-90 study's saved features, gitignored; absent on a fresh clone."""
+    path = REPO_ROOT / "pose-results" / "flight-90" / "results" / "rally_features.csv"
+    if not path.exists():
+        pytest.skip("the flight-90 study's results are not in this working copy")
+    return path
+
+
+def test_the_shipped_table_is_what_the_export_writes(
+    study_results: Path, flight_results: Path, tmp_path, monkeypatch
+):
     monkeypatch.setattr(export_reviewed, "ROOT", tmp_path)
     monkeypatch.setattr(export_reviewed, "STUDY", study_results / "measurements.csv")
+    monkeypatch.setattr(export_reviewed, "FLIGHT", flight_results)
     monkeypatch.setattr(export_reviewed, "TABLE", tmp_path / "out.csv")
     export_reviewed.main()
     assert (tmp_path / "out.csv").read_text() == SHIPPED_TABLE.read_text()

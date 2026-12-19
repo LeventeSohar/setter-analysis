@@ -26,8 +26,10 @@ Inputs
 The angle enters as the cosine and sine of twice it, so a line and its reverse,
 and +90 and -90, are the same input. The feature sets are fixed in
 ``FEATURE_SETS``: majority, distance, orientation, both (the study's four) and
-``both_missing``, which adds 1 where the angle is missing and 0 where it is
-not: FR-33's span gate drops frames where one shoulder hides the other, half
+``position`` (net distance and lateral position, the flight-90 study's
+court-only model, 43 of the 90, added 2026-12-19), ``position_orientation``
+(those and the angle), and ``both_missing``, which adds 1 where the angle is
+missing and 0 where it is not: FR-33's span gate drops frames where one shoulder hides the other, half
 of them a line at 60-90 degrees from the net (CONTEXT.md section 7), so a
 missing angle carries information the median fill discards.
 
@@ -63,6 +65,10 @@ FEATURE_SETS: Mapping[str, tuple[str, ...]] = {
     "orientation": ("shoulder_cos2", "shoulder_sin2"),
     "both": ("net_distance", "shoulder_cos2", "shoulder_sin2"),
     "both_missing": ("net_distance", "shoulder_cos2", "shoulder_sin2", "angle_missing"),
+    "position": ("net_distance", "lateral_position"),
+    "position_orientation": (
+        "net_distance", "lateral_position", "shoulder_cos2", "shoulder_sin2",
+    ),
 }
 
 
@@ -80,19 +86,21 @@ class ConfigLike(Protocol):
 
 @dataclass(frozen=True)
 class FeatureRow:
-    """One reviewed set: its match, direction and the setter's two features."""
+    """One reviewed set: its match, direction and the setter's features."""
 
     clip_id: str
     match_id: str
     direction: str
     net_distance: Optional[float]
     shoulder_angle: Optional[float]
+    lateral_position: Optional[float] = None
 
     def inputs(self, names: Sequence[str]) -> list[Optional[float]]:
         """Return the named inputs, None where missing."""
         angle = self.shoulder_angle
         values = {
             "net_distance": self.net_distance,
+            "lateral_position": self.lateral_position,
             "shoulder_cos2": None if angle is None else math.cos(math.radians(2 * angle)),
             "shoulder_sin2": None if angle is None else math.sin(math.radians(2 * angle)),
             "angle_missing": 1.0 if angle is None else 0.0,
