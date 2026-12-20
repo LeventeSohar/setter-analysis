@@ -10,14 +10,16 @@ comes out (CONTEXT.md section 1). Built 2026-12-19 by the developer's choices:
   in ``tools/`` as the corpus runner does: composing stages is FR-21's job, and
   a component under ``src/`` may not import another stage (NFR-R6).
 - **The model** is FR-34's ``position`` set (the setter's net distance and
-  lateral position, from FR-33), fitted on all the reviewed sets in
-  ``corpus/reviewed_features.csv``. Its accuracy is the held-out one: 40 of 90
-  leave one match out, against 39 for always MIDDLE (CONTEXT.md section 7).
+  lateral position, from FR-33) with the logistic estimator (2026-12-20, the
+  developer's choice, for probabilities), fitted on all the reviewed sets in
+  ``corpus/reviewed_features.csv``, its distribution blended with the coach's
+  rules (FR-35, ``corpus/coach_rules.csv``) where one fires,
+  ``classify.coach_weight`` to the rules. The zone is the most likely
+  direction. Its held-out accuracy, with the rules, is reported beside it.
 - **The confidence** is the smallest of its parts (CONTEXT.md section 6): the
   confidences of the stages in ``CONFIDENCE_PARTS`` as the clip's summary
-  records them (FR-6/7, FR-8, FR-29, FR-10), and the model's held-out
-  precision for the zone it predicts (of the reviewed sets the evaluation gave
-  that zone, the share that went there). FR-5's is left out: it is the worst
+  records them (FR-6/7, FR-8, FR-29, FR-10), and the blended probability of
+  the predicted zone. FR-5's is left out: it is the worst
   match margin over every track of the rally, not the setter's, and was 0.000
   on all 39 corpus clips with a setter position (measured 2026-12-19), so it
   would make every confidence zero. FR-4's only gates FR-6/7 (section 6), and
@@ -47,6 +49,8 @@ from typing import Any, Optional, Sequence
 
 ROOT = Path(__file__).resolve().parents[1]
 REVIEWED = ROOT / "corpus" / "reviewed_features.csv"
+RULES = ROOT / "corpus" / "coach_rules.csv"
+ESTIMATOR = "logistic"
 FEATURE_SET = "position"
 CLIP_GROUP = "single"
 CONFIDENCE_PARTS = ("fr67_confidence", "fr8_confidence", "fr29_confidence", "fr10_confidence")
@@ -83,39 +87,53 @@ def stopped(summary: dict[str, Any]) -> Optional[str]:
     return None
 
 
-def precision(confusion: Sequence[Sequence[int]], zone: str) -> float:
-    """Return the share of rows predicted ``zone`` that were ``zone`` (0.0 when none was)."""
-    column = DIRECTIONS.index(zone)
-    predicted = sum(row[column] for row in confusion)
-    return confusion[column][column] / predicted if predicted else 0.0
-
-
 def predict(summary: dict[str, Any], config: Any) -> dict[str, Any]:
-    """Return the zone, its confidence and the parts, from a clip's summary."""
-    from src.classify.classifier import DirectionClassifier, FeatureRow
+    """Return the zone, its confidence, the parts and the distributions, from a clip's summary."""
+    from src.classify.classifier import DirectionClassifier, FeatureRow, most_likely
     from src.classify.cli import read_rows
+    from src.coach.rules import read_rules
 
     rows = read_rows(REVIEWED)
+    rules = read_rules(RULES)
     classifier = DirectionClassifier(config)
-    model = classifier.fit(rows, FEATURE_SET)
-    evaluation = classifier.evaluate(rows, FEATURE_SET)
-    zone = model.predict(
+    model = classifier.fit(rows, FEATURE_SET, ESTIMATOR)
+    priors = {
+        row.clip_id: rules.evaluate(
+            {"net_distance": row.net_distance, "lateral_position": row.lateral_position}
+        ).distribution
+        for row in rows
+    }
+    evaluation = classifier.evaluate(rows, FEATURE_SET, ESTIMATOR, priors)
+    features = {"net_distance": summary["net_distance"], "lateral_position": summary["lateral_position"]}
+    prior = rules.evaluate(features)
+    model_distribution = model.probabilities(
         FeatureRow(
             clip_id=summary["clip_id"], match_id="", direction="",
-            net_distance=summary["net_distance"], shoulder_angle=None,
-            lateral_position=summary["lateral_position"],
+            net_distance=features["net_distance"], shoulder_angle=None,
+            lateral_position=features["lateral_position"],
         )
     )
+    blended = classifier.blend(model_distribution, prior.distribution)
+    zone = most_likely(blended)
     parts = {key: summary.get(key) for key in CONFIDENCE_PARTS}
-    parts["model_precision"] = round(precision(evaluation.pooled.confusion, zone), 3)
+    parts["zone_probability"] = round(blended[zone], 3)
     known = [v for v in parts.values() if v is not None]
     return {
         "zone": zone,
         "confidence": min(known),
         "confidenceParts": parts,
+        "probabilities": {d: round(blended[d], 3) for d in DIRECTIONS},
+        "modelProbabilities": {d: round(model_distribution[d], 3) for d in DIRECTIONS},
+        "coachRules": {
+            "fired": list(prior.fired),
+            "distribution": None if prior.distribution is None
+            else {d: round(prior.distribution[d], 3) for d in DIRECTIONS},
+            "weight": classifier.coach_weight,
+        },
         "model": {
             "featureSet": FEATURE_SET,
-            "heldOut": f"{evaluation.pooled.correct}/{evaluation.pooled.total} leave one match out",
+            "estimator": ESTIMATOR,
+            "heldOut": f"{evaluation.pooled.correct}/{evaluation.pooled.total} leave one match out, with the rules",
         },
     }
 
@@ -124,6 +142,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     """Analyse one clip; 0 with a zone, 2 without one, 1 when an input is unusable."""
     from src.config.loader import DEFAULT_CONFIG_PATH, ConfigError, load_config
     from src.classify.classifier import ClassifyError
+    from src.coach.rules import RuleError
 
     parser = argparse.ArgumentParser(prog="python -m tools.analyse_rally")
     parser.add_argument("clip", type=Path)
@@ -173,7 +192,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             result.update(predict(summary, config))
         else:
             result.update({"zone": None, "confidence": None, "reason": reason})
-    except (OSError, ValueError, ConfigError, ClassifyError, ChainError) as error:
+    except (OSError, ValueError, ConfigError, ClassifyError, RuleError, ChainError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     text = json.dumps(result, indent=2)

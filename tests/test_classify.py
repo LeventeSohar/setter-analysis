@@ -34,12 +34,18 @@ import pytest
 
 from src.classify import cli
 from src.classify.classifier import (
+    CONFIG_KEY_COACH_WEIGHT,
+    CONFIG_KEY_LOGISTIC_PENALTY,
+    CONFIG_KEY_MAX_ITERATIONS,
     CONFIG_KEY_PENALTY,
+    CONFIG_KEY_TOLERANCE,
     DIRECTIONS,
     FEATURE_SETS,
+    ESTIMATORS,
     ClassifyError,
     DirectionClassifier,
     FeatureRow,
+    most_likely,
     score,
 )
 from src.courtmodel.model import CourtModel
@@ -55,6 +61,31 @@ STUDY_RESULTS = REPO_ROOT / "pose-results" / "net-shoulders-90" / "results"
 # The penalty these tests use where the value does not matter. Chosen for the
 # tests, not read from the shipped file; test_config.py pins that one.
 PENALTY = 10.0
+
+# The logistic estimator's keys as these tests set them where the value does
+# not matter. Chosen for the tests, not read from the shipped file (which
+# test_config.py pins): a penalty of 1, a tolerance tight enough that the fit
+# matches the reference to far better than REFERENCE_TOLERANCE below, and a
+# step limit generous for Newton's method on a handful of rows.
+LOGISTIC_PENALTY = 1.0
+MAX_ITERATIONS = 100
+TOLERANCE = 1e-10
+# PyYAML reads an exponent without a decimal point ("1e-10") as a string.
+TOLERANCE_YAML = "1.0e-10"
+COACH_WEIGHT = 0.3
+
+
+def stub_values(**overrides: object) -> dict[str, object]:
+    """Every key the stage reads, at the test values above, with overrides by key."""
+    values: dict[str, object] = {
+        CONFIG_KEY_PENALTY: PENALTY,
+        CONFIG_KEY_LOGISTIC_PENALTY: LOGISTIC_PENALTY,
+        CONFIG_KEY_MAX_ITERATIONS: MAX_ITERATIONS,
+        CONFIG_KEY_TOLERANCE: TOLERANCE,
+        CONFIG_KEY_COACH_WEIGHT: COACH_WEIGHT,
+    }
+    values.update(overrides)
+    return values
 
 # The match names sort PROBE first, so a fold error names holding out PROBE.
 PROBE = "m1-probe"
@@ -80,8 +111,8 @@ class StubConfig:
 
 
 def classifier(penalty: object = PENALTY) -> DirectionClassifier:
-    """Return a stage built on a stub holding only the penalty."""
-    return DirectionClassifier(StubConfig({CONFIG_KEY_PENALTY: penalty}))
+    """Return a stage built on a stub holding every key, the ridge penalty as given."""
+    return DirectionClassifier(StubConfig(stub_values(**{CONFIG_KEY_PENALTY: penalty})))
 
 
 def row(
@@ -346,7 +377,7 @@ def test_the_fold_check_holds_for_the_majority_model_too():
 def test_no_penalty_and_a_constant_input_is_a_singular_system():
     train = train_rows(DIRECTIONS, distances=[2.0, 2.0, 2.0])
     probe = probe_rows(distances=[1.0, 2.0, 3.0])
-    with pytest.raises(ClassifyError, match="the ridge system is singular; no penalty and a constant input"):
+    with pytest.raises(ClassifyError, match="the linear system is singular; no penalty and a constant input"):
         probe_predictions(train, probe, "distance", penalty=0)
 
 
@@ -1148,9 +1179,14 @@ def small_table(path: Path) -> Path:
 
 @pytest.fixture
 def config_file(tmp_path: Path) -> Path:
-    """A config holding only the stage's key, independent of the shipped file."""
+    """A config holding only the stage's keys, independent of the shipped file."""
     path = tmp_path / "config.yaml"
-    path.write_text(f"classify:\n  ridge_penalty: {PENALTY}\n", encoding="utf-8")
+    path.write_text(
+        f"classify:\n  ridge_penalty: {PENALTY}\n  logistic_penalty: {LOGISTIC_PENALTY}\n"
+        f"  logistic_max_iterations: {MAX_ITERATIONS}\n  logistic_tolerance: {TOLERANCE_YAML}\n"
+        f"  coach_weight: {COACH_WEIGHT}\n",
+        encoding="utf-8",
+    )
     return path
 
 
@@ -1368,7 +1404,7 @@ def test_a_bad_penalty_in_the_config_exits_one(tmp_path, capsys):
     bad = tmp_path / "bad.yaml"
     bad.write_text("classify:\n  ridge_penalty: -1\n", encoding="utf-8")
     assert cli.main([str(small_table(tmp_path / "t.csv")), "--config", str(bad)]) == cli.EXIT_FAILED
-    assert "must be a finite number of at least 0, got -1" in capsys.readouterr().err
+    assert f"{CONFIG_KEY_PENALTY} must be a finite number of at least 0, got -1" in capsys.readouterr().err
 
 
 def test_a_config_without_the_key_exits_one(tmp_path, capsys):
@@ -2623,3 +2659,597 @@ def test_the_measured_camera_drifts(study_files):
     brazil = drifts("usa-bra-vnl2026")
     assert round(statistics.median(brazil)) == 14
     assert round(max(brazil)) == 50
+
+
+# ============================================================================
+# The logistic estimator and the coach's rules (2026-12-20)
+# ============================================================================
+#
+# The docstring's claims checked here: four keys read and validated when the
+# stage is built; a class-balanced multinomial logistic regression on the
+# ridge's inputs, fills, scaling and class weights, the weights penalised by
+# half the penalty times their square, the intercepts not, LEFT's intercept
+# fixed at zero; Newton's method stopped by the tolerance within the step
+# limit or ClassifyError; probabilities the softmax of the outputs; ``blend``
+# giving ``coach_weight`` to the rules where one fired; ``evaluate`` taking
+# the rules per clip as plain data.
+
+NEW_KEYS = (
+    CONFIG_KEY_LOGISTIC_PENALTY,
+    CONFIG_KEY_MAX_ITERATIONS,
+    CONFIG_KEY_TOLERANCE,
+    CONFIG_KEY_COACH_WEIGHT,
+)
+
+# The reference and the stage agree to this on every probability. The stage
+# stops at a step under TOLERANCE (1e-10) and the reference at a gradient
+# under REFERENCE_GRADIENT; both are far inside it, so a disagreement past it
+# is a different objective, not a solver's rounding.
+REFERENCE_TOLERANCE = 1e-7
+REFERENCE_GRADIENT = 1e-11
+
+
+def logistic_stage(**overrides: object) -> DirectionClassifier:
+    """A stage with every key at the test values, overridden by key."""
+    return DirectionClassifier(StubConfig(stub_values(**overrides)))
+
+
+def without(key: str) -> dict[str, object]:
+    """Every key but one."""
+    values = stub_values()
+    del values[key]
+    return values
+
+
+# ----------------------------------------------------------------------------
+# 1. Construction: every new key read and validated when the stage is built
+# ----------------------------------------------------------------------------
+
+
+def test_the_estimators_are_the_ridge_and_the_logistic():
+    assert ESTIMATORS == ("ridge", "logistic")
+
+
+@pytest.mark.parametrize("key", NEW_KEYS)
+def test_each_logistic_key_is_read_when_the_stage_is_built(key: str):
+    with pytest.raises(ClassifyError, match=re.escape(f"{key} is not available: ") + ".*is not set"):
+        DirectionClassifier(StubConfig(without(key)))
+
+
+@pytest.mark.parametrize("key", NEW_KEYS)
+def test_a_boolean_for_each_logistic_key_is_refused_naming_it(key: str):
+    with pytest.raises(ClassifyError, match=re.escape(f"{key} must be a number, got True")):
+        logistic_stage(**{key: True})
+
+
+@pytest.mark.parametrize("key", NEW_KEYS)
+@pytest.mark.parametrize("value", ["1", None, [1]])
+def test_a_non_number_for_each_logistic_key_is_refused_naming_it(key: str, value: object):
+    with pytest.raises(ClassifyError, match=re.escape(f"{key} must be a number, got {value!r}")):
+        logistic_stage(**{key: value})
+
+
+@pytest.mark.parametrize("key", NEW_KEYS)
+@pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
+def test_a_non_finite_value_for_each_logistic_key_is_refused_naming_it(key: str, value: float):
+    with pytest.raises(ClassifyError, match=re.escape(f"{key} must be a finite number ") + ".*" + re.escape(f"got {value!r}")):
+        logistic_stage(**{key: value})
+
+
+@pytest.mark.parametrize("key", [CONFIG_KEY_LOGISTIC_PENALTY, CONFIG_KEY_TOLERANCE, CONFIG_KEY_MAX_ITERATIONS])
+@pytest.mark.parametrize("value", [0, 0.0, -1, -1e-12])
+def test_the_penalty_tolerance_and_step_limit_must_be_above_zero(key: str, value: float):
+    with pytest.raises(ClassifyError, match=re.escape(f"{key} must be a finite number above 0, got {value!r}")):
+        logistic_stage(**{key: value})
+
+
+@pytest.mark.parametrize("key", [CONFIG_KEY_LOGISTIC_PENALTY, CONFIG_KEY_TOLERANCE])
+@pytest.mark.parametrize("value", [1e-12, 0.5, 3])
+def test_any_positive_penalty_or_tolerance_is_accepted(key: str, value: float):
+    assert isinstance(logistic_stage(**{key: value}), DirectionClassifier)
+
+
+@pytest.mark.parametrize("value", [2.5, 0.5, 1.0001])
+def test_a_fractional_step_limit_is_refused_naming_it(value: float):
+    with pytest.raises(ClassifyError, match=re.escape(f"{CONFIG_KEY_MAX_ITERATIONS} must be a whole number, got {float(value)!r}")):
+        logistic_stage(**{CONFIG_KEY_MAX_ITERATIONS: value})
+
+
+@pytest.mark.parametrize("value", [1, 50, 3.0])
+def test_a_whole_step_limit_is_accepted_even_written_as_a_float(value: float):
+    assert isinstance(logistic_stage(**{CONFIG_KEY_MAX_ITERATIONS: value}), DirectionClassifier)
+
+
+@pytest.mark.parametrize("value", [-0.1, -1, -1e-12])
+def test_a_negative_coach_weight_is_refused_naming_it(value: float):
+    with pytest.raises(ClassifyError, match=re.escape(f"{CONFIG_KEY_COACH_WEIGHT} must be a finite number of at least 0, got {value!r}")):
+        logistic_stage(**{CONFIG_KEY_COACH_WEIGHT: value})
+
+
+@pytest.mark.parametrize("value", [1.0000001, 1.5, 2])
+def test_a_coach_weight_above_one_is_refused_naming_it(value: float):
+    with pytest.raises(ClassifyError, match=re.escape(f"{CONFIG_KEY_COACH_WEIGHT} must be at most 1, got {float(value)!r}")):
+        logistic_stage(**{CONFIG_KEY_COACH_WEIGHT: value})
+
+
+@pytest.mark.parametrize("value", [0, 0.0, 0.3, 1, 1.0])
+def test_a_coach_weight_from_zero_to_one_inclusive_is_accepted_and_kept(value: float):
+    assert logistic_stage(**{CONFIG_KEY_COACH_WEIGHT: value}).coach_weight == value
+
+
+def test_the_coach_weight_is_kept_as_a_float():
+    assert isinstance(logistic_stage(**{CONFIG_KEY_COACH_WEIGHT: 1}).coach_weight, float)
+
+
+# ----------------------------------------------------------------------------
+# 2. Wiring faults raise, naming why
+# ----------------------------------------------------------------------------
+
+
+def test_an_unknown_estimator_is_refused_by_evaluate_naming_the_known_ones():
+    with pytest.raises(ClassifyError, match=re.escape("unknown estimator 'svm'; known: ridge, logistic")):
+        logistic_stage().evaluate(fit_rows(), "position", "svm")
+
+
+def test_an_unknown_estimator_is_refused_by_fit_naming_the_known_ones():
+    with pytest.raises(ClassifyError, match=re.escape("unknown estimator 'Logistic'; known: ridge, logistic")):
+        logistic_stage().fit(fit_rows(), "position", "Logistic")
+
+
+def test_the_logistic_estimator_refuses_a_set_with_no_inputs():
+    with pytest.raises(ClassifyError, match=re.escape("the logistic estimator needs inputs; 'majority' has none")):
+        logistic_stage().evaluate(fit_rows(), "majority", "logistic")
+    with pytest.raises(ClassifyError, match=re.escape("the logistic estimator needs inputs; 'majority' has none")):
+        logistic_stage().fit(fit_rows(), "majority", "logistic")
+
+
+def test_the_ridge_still_takes_the_majority_set():
+    assert logistic_stage().fit(fit_rows(), "majority", "ridge").majority == RIGHT
+
+
+@pytest.mark.parametrize("priors", [{}, {"a/0": None}])
+def test_priors_are_refused_with_the_ridge_estimator(priors):
+    with pytest.raises(ClassifyError, match=re.escape("the coach's priors are blended with probabilities: use the logistic estimator")):
+        logistic_stage().evaluate(fit_rows(), "position", "ridge", priors)
+
+
+@pytest.mark.parametrize("feature_set", ["position", "majority"])
+def test_a_ridge_or_majority_model_has_no_probabilities(feature_set: str):
+    model = logistic_stage().fit(fit_rows(), feature_set)
+    with pytest.raises(ClassifyError, match=re.escape("a ridge model has no probabilities; fit the logistic estimator")):
+        model.probabilities(row("x", "", "", 0.6, None, 1.0))
+
+
+def test_the_fitted_models_say_which_estimator_they_are():
+    assert logistic_stage().fit(fit_rows(), "position").kind == "ridge"
+    assert logistic_stage().fit(fit_rows(), "position", "logistic").kind == "logistic"
+
+
+def test_the_logistic_fit_still_refuses_rows_missing_a_direction():
+    rows = [r for r in fit_rows() if r.direction != MIDDLE]
+    with pytest.raises(ClassifyError, match=re.escape("the rows hold no MIDDLE to fit on")):
+        logistic_stage().fit(rows, "position", "logistic")
+
+
+def test_the_logistic_evaluation_still_refuses_a_fold_missing_a_direction():
+    rows = [r for r in fit_rows() if not (r.match_id == "b" and r.direction == LEFT)]
+    rows = [r for r in rows if not (r.match_id == "a" and r.direction == LEFT)] + [
+        row("b/l", "b", LEFT, 0.7, None, 1.2)
+    ]
+    with pytest.raises(ClassifyError, match=re.escape("holding out b leaves no LEFT to train on")):
+        logistic_stage().evaluate(rows, "position", "logistic")
+
+
+def test_a_fit_that_has_not_converged_in_the_step_limit_raises_naming_both_keys():
+    stage = logistic_stage(**{CONFIG_KEY_MAX_ITERATIONS: 1})
+    with pytest.raises(
+        ClassifyError,
+        match=re.escape(
+            f"the logistic fit did not converge in 1 steps ({CONFIG_KEY_MAX_ITERATIONS}, {CONFIG_KEY_TOLERANCE})"
+        ),
+    ):
+        stage.fit(fit_rows(), "position", "logistic")
+
+
+def test_the_same_fit_converges_given_enough_steps():
+    """So the failure above is the step limit's, not the data's."""
+    assert logistic_stage(**{CONFIG_KEY_MAX_ITERATIONS: MAX_ITERATIONS}).fit(fit_rows(), "position", "logistic")
+
+
+def test_non_convergence_inside_evaluate_raises_too():
+    with pytest.raises(ClassifyError, match="the logistic fit did not converge in 1 steps"):
+        logistic_stage(**{CONFIG_KEY_MAX_ITERATIONS: 1}).evaluate(fit_rows(), "position", "logistic")
+
+
+# ----------------------------------------------------------------------------
+# 3. The ordinary case and the reference
+# ----------------------------------------------------------------------------
+
+
+def reference_logistic(
+    train: Sequence[FeatureRow], names: Sequence[str], penalty: float, probes: Sequence[FeatureRow]
+) -> list[dict[str, float]]:
+    """The docstring's objective minimised by plain gradient descent, independently of the stage.
+
+    Fill with the training median (0 for an empty column), centre and scale by
+    the population mean and deviation (1 for a constant input), prepend 1;
+    class weights n / (3 n_k); minimise the weighted negative log-likelihood
+    plus penalty / 2 times every input weight squared, intercepts free but
+    LEFT's held at zero. Step 1/L, L bounding the Hessian (softmax curvature is
+    at most a half), until the largest gradient entry is under
+    REFERENCE_GRADIENT.
+    """
+    raw = [r.inputs(names) for r in train]
+    columns = list(zip(*raw))
+    fills = []
+    for column in columns:
+        present = [v for v in column if v is not None]
+        fills.append(statistics.median(present) if present else 0.0)
+
+    def filled(values):
+        return [f if v is None else v for v, f in zip(values, fills)]
+
+    table = [filled(r) for r in raw]
+    means = [statistics.fmean(c) for c in zip(*table)]
+    deviations = [statistics.pstdev(c) or 1.0 for c in zip(*table)]
+
+    def design(values):
+        return [1.0] + [(v - m) / d for v, m, d in zip(filled(values), means, deviations)]
+
+    xs = [design(r) for r in raw]
+    ys = [DIRECTIONS.index(r.direction) for r in train]
+    n, k = len(ys), len(DIRECTIONS)
+    class_weights = [n / (k * ys.count(c)) for c in range(k)]
+    ws = [class_weights[y] for y in ys]
+    size = len(xs[0])
+    beta = [[0.0] * k for _ in range(size)]
+
+    def probabilities(x):
+        outputs = [sum(x[i] * beta[i][c] for i in range(size)) for c in range(k)]
+        top = max(outputs)
+        e = [math.exp(o - top) for o in outputs]
+        return [v / sum(e) for v in e]
+
+    bound = 0.5 * sum(w * sum(v * v for v in x) for w, x in zip(ws, xs)) + penalty
+    step = 1.0 / bound
+    for _ in range(500_000):
+        ps = [probabilities(x) for x in xs]
+        gradient = [[0.0] * k for _ in range(size)]
+        for w, x, p, y in zip(ws, xs, ps, ys):
+            for i in range(size):
+                for c in range(k):
+                    gradient[i][c] += w * x[i] * (p[c] - (1.0 if c == y else 0.0))
+        for i in range(1, size):
+            for c in range(k):
+                gradient[i][c] += penalty * beta[i][c]
+        gradient[0][0] = 0.0
+        if max(abs(g) for line in gradient for g in line) < REFERENCE_GRADIENT:
+            break
+        for i in range(size):
+            for c in range(k):
+                beta[i][c] -= step * gradient[i][c]
+    else:
+        raise AssertionError("the reference did not converge")
+    return [dict(zip(DIRECTIONS, probabilities(design(r.inputs(names))))) for r in probes]
+
+
+def probe(distance: Optional[float], lateral: Optional[float]) -> FeatureRow:
+    return row("probe", "", LEFT, distance, None, lateral)
+
+
+LOGISTIC_PROBES = [probe(x, lat) for x, lat in FIT_PROBES] + [probe(None, 3.0), probe(1.0, None)]
+
+
+def assert_same_distribution(actual: dict[str, float], expected: dict[str, float]) -> None:
+    assert set(actual) == set(DIRECTIONS)
+    for d in DIRECTIONS:
+        assert actual[d] == pytest.approx(expected[d], abs=REFERENCE_TOLERANCE), d
+
+
+def test_the_logistic_fit_matches_the_reference_on_every_probe():
+    model = logistic_stage().fit(fit_rows(), "position", "logistic")
+    expected = reference_logistic(fit_rows(), FEATURE_SETS["position"], LOGISTIC_PENALTY, LOGISTIC_PROBES)
+    for p, e in zip(LOGISTIC_PROBES, expected):
+        assert_same_distribution(model.probabilities(p), e)
+
+
+@pytest.mark.parametrize("penalty", [0.1, 5.0])
+def test_the_logistic_fit_matches_the_reference_at_another_penalty(penalty: float):
+    model = logistic_stage(**{CONFIG_KEY_LOGISTIC_PENALTY: penalty}).fit(fit_rows(), "position", "logistic")
+    expected = reference_logistic(fit_rows(), FEATURE_SETS["position"], penalty, LOGISTIC_PROBES)
+    for p, e in zip(LOGISTIC_PROBES, expected):
+        assert_same_distribution(model.probabilities(p), e)
+
+
+def test_the_penalty_reaches_the_logistic_fit():
+    """The ridge penalty does not; the logistic one does, and moves the answer."""
+    rows, probes = fit_rows(), LOGISTIC_PROBES[:3]
+    base = [logistic_stage().fit(rows, "position", "logistic").probabilities(p) for p in probes]
+    ridge_moved = [
+        logistic_stage(**{CONFIG_KEY_PENALTY: 0.5}).fit(rows, "position", "logistic").probabilities(p) for p in probes
+    ]
+    logistic_moved = [
+        logistic_stage(**{CONFIG_KEY_LOGISTIC_PENALTY: 5.0}).fit(rows, "position", "logistic").probabilities(p)
+        for p in probes
+    ]
+    assert ridge_moved == base
+    assert max(abs(a[d] - b[d]) for a, b in zip(base, logistic_moved) for d in DIRECTIONS) > 0.01
+
+
+def test_the_class_weights_matter_to_the_logistic_fit():
+    """An unweighted fit of the same objective answers differently, so the
+    match with the reference is a match on the weights too."""
+    rows = fit_rows()
+    imbalanced = rows + [row(f"a/m{i}", "a", MIDDLE, 0.5, None, 4.0 + i / 10) for i in range(6)]
+    model = logistic_stage().fit(imbalanced, "position", "logistic")
+    expected = reference_logistic(imbalanced, FEATURE_SETS["position"], LOGISTIC_PENALTY, LOGISTIC_PROBES)
+    for p, e in zip(LOGISTIC_PROBES, expected):
+        assert_same_distribution(model.probabilities(p), e)
+
+
+def test_the_logistic_fit_keeps_left_s_intercept_at_zero_and_penalises_no_intercept():
+    model = logistic_stage().fit(fit_rows(), "position", "logistic")
+    assert model.coefficients[0][0] == 0.0
+    assert model.coefficients[0][1] != 0.0 and model.coefficients[0][2] != 0.0
+
+
+def test_the_logistic_model_reuses_the_ridge_s_fills_and_scaling():
+    ridge = logistic_stage().fit(fit_rows(), "position")
+    logistic = logistic_stage().fit(fit_rows(), "position", "logistic")
+    assert (logistic.names, logistic.fills, logistic.means, logistic.scales) == (
+        ridge.names, ridge.fills, ridge.means, ridge.scales,
+    )
+
+
+@pytest.mark.parametrize("probe_row", LOGISTIC_PROBES)
+def test_the_probabilities_are_positive_and_sum_to_one(probe_row: FeatureRow):
+    distribution = logistic_stage().fit(fit_rows(), "position", "logistic").probabilities(probe_row)
+    assert list(distribution) == list(DIRECTIONS)
+    assert all(v > 0 for v in distribution.values())
+    assert sum(distribution.values()) == pytest.approx(1.0, abs=1e-12)
+
+
+def test_the_probabilities_are_the_softmax_of_the_model_s_outputs():
+    model = logistic_stage().fit(fit_rows(), "position", "logistic")
+    for p in LOGISTIC_PROBES:
+        outputs = model_outputs(model, p.inputs(model.names))
+        exps = [math.exp(o) for o in outputs]
+        expected = {d: e / sum(exps) for d, e in zip(DIRECTIONS, exps)}
+        assert_same_distribution(model.probabilities(p), expected)
+
+
+# Three tight groups, each apart from the other two on some input: LEFT and
+# RIGHT across the court at the net, MIDDLE back from it mid-court. (On one
+# input alone the class in the middle of a line cannot take most of the
+# probability under a linear softmax with a penalty, so the case uses two.)
+SEPARABLE = [
+    (LEFT, 0.5, 1.0), (LEFT, 0.6, 1.4), (LEFT, 0.4, 1.2),
+    (MIDDLE, 3.0, 4.4), (MIDDLE, 3.2, 4.6), (MIDDLE, 2.8, 4.5),
+    (RIGHT, 0.5, 7.8), (RIGHT, 0.6, 8.0), (RIGHT, 0.4, 7.6),
+]
+
+
+def separable_rows() -> list[FeatureRow]:
+    return [row(f"s/{i}", "s", d, x, None, lat) for i, (d, x, lat) in enumerate(SEPARABLE)]
+
+
+@pytest.mark.parametrize("direction, distance, lateral", [(LEFT, 0.5, 1.2), (MIDDLE, 3.0, 4.5), (RIGHT, 0.5, 7.8)])
+def test_a_separable_case_puts_most_probability_on_the_right_direction(direction: str, distance: float, lateral: float):
+    distribution = logistic_stage().fit(separable_rows(), "position", "logistic").probabilities(probe(distance, lateral))
+    assert most_likely(distribution) == direction
+    assert distribution[direction] > 0.5
+
+
+def test_a_separable_case_still_converges_because_the_weights_are_penalised():
+    model = logistic_stage().fit(separable_rows(), "position", "logistic")
+    assert all(math.isfinite(v) for line in model.coefficients for v in line)
+
+
+def test_a_loose_tolerance_stops_early_and_answers_differently():
+    """The tolerance is what stops the fit: one Newton step is not the optimum."""
+    tight = logistic_stage().fit(fit_rows(), "position", "logistic")
+    loose = logistic_stage(**{CONFIG_KEY_TOLERANCE: 1e6}).fit(fit_rows(), "position", "logistic")
+    gap = max(
+        abs(tight.probabilities(p)[d] - loose.probabilities(p)[d]) for p in LOGISTIC_PROBES for d in DIRECTIONS
+    )
+    assert gap > 1e-3
+
+
+# ----------------------------------------------------------------------------
+# 4. blend and most_likely
+# ----------------------------------------------------------------------------
+
+MODEL = {LEFT: 0.6, MIDDLE: 0.3, RIGHT: 0.1}
+PRIOR = {LEFT: 0.1, MIDDLE: 0.2, RIGHT: 0.7}
+
+
+def test_with_no_prior_blend_returns_the_model_unchanged():
+    assert logistic_stage().blend(MODEL, None) == MODEL
+
+
+@pytest.mark.parametrize("weight", [0.0, COACH_WEIGHT, 0.5, 1.0])
+def test_blend_is_the_model_and_the_prior_mixed_by_the_coach_weight_exactly(weight: float):
+    blended = logistic_stage(**{CONFIG_KEY_COACH_WEIGHT: weight}).blend(MODEL, PRIOR)
+    assert blended == {d: (1 - weight) * MODEL[d] + weight * PRIOR[d] for d in DIRECTIONS}
+
+
+def test_a_weight_of_one_gives_the_prior_and_zero_the_model():
+    assert logistic_stage(**{CONFIG_KEY_COACH_WEIGHT: 1.0}).blend(MODEL, PRIOR) == PRIOR
+    assert logistic_stage(**{CONFIG_KEY_COACH_WEIGHT: 0.0}).blend(MODEL, PRIOR) == MODEL
+
+
+def test_blend_weights_the_rules_not_the_model():
+    """``coach_weight`` to the rules: at 0.3 the result is nearer the model."""
+    blended = logistic_stage(**{CONFIG_KEY_COACH_WEIGHT: 0.3}).blend(MODEL, PRIOR)
+    assert blended[LEFT] == pytest.approx(0.7 * 0.6 + 0.3 * 0.1)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {LEFT: 0.5, MIDDLE: 0.5},
+        {LEFT: 0.4, MIDDLE: 0.3, RIGHT: 0.2, "CENTRE": 0.1},
+        {"left": 0.4, MIDDLE: 0.3, RIGHT: 0.3},
+    ],
+)
+def test_blend_refuses_a_prior_not_over_exactly_the_three_directions(bad):
+    with pytest.raises(ClassifyError, match=re.escape(f"the rules' distribution must hold exactly LEFT, MIDDLE, RIGHT, got {sorted(bad)}")):
+        logistic_stage().blend(MODEL, bad)
+
+
+def test_blend_refuses_a_model_not_over_exactly_the_three_directions_even_with_no_prior():
+    bad = {LEFT: 0.5, RIGHT: 0.5}
+    with pytest.raises(ClassifyError, match=re.escape("the model's distribution must hold exactly LEFT, MIDDLE, RIGHT")):
+        logistic_stage().blend(bad, None)
+
+
+@pytest.mark.parametrize("value", [-0.1, math.nan, math.inf, -math.inf])
+@pytest.mark.parametrize("where", [LEFT, RIGHT])
+def test_blend_refuses_a_negative_or_non_finite_prior_value_naming_the_direction(value: float, where: str):
+    bad = dict(PRIOR, **{where: value})
+    with pytest.raises(ClassifyError, match=re.escape(f"the rules' distribution has a negative or non-finite value for {where}")):
+        logistic_stage().blend(MODEL, bad)
+
+
+@pytest.mark.parametrize("value", [-0.1, math.nan])
+def test_blend_refuses_a_negative_or_non_finite_model_value(value: float):
+    with pytest.raises(ClassifyError, match=re.escape("the model's distribution has a negative or non-finite value for MIDDLE")):
+        logistic_stage().blend(dict(MODEL, **{MIDDLE: value}), PRIOR)
+
+
+def test_blend_accepts_zeroes():
+    assert logistic_stage().blend(MODEL, {LEFT: 0.0, MIDDLE: 1.0, RIGHT: 0.0})[MIDDLE] == pytest.approx(
+        (1 - COACH_WEIGHT) * MODEL[MIDDLE] + COACH_WEIGHT
+    )
+
+
+@pytest.mark.parametrize(
+    "distribution, expected",
+    [
+        ({LEFT: 0.4, MIDDLE: 0.4, RIGHT: 0.2}, LEFT),
+        ({LEFT: 0.4, MIDDLE: 0.2, RIGHT: 0.4}, LEFT),
+        ({LEFT: 0.2, MIDDLE: 0.4, RIGHT: 0.4}, MIDDLE),
+        ({LEFT: 1 / 3, MIDDLE: 1 / 3, RIGHT: 1 / 3}, LEFT),
+        ({LEFT: 0.1, MIDDLE: 0.2, RIGHT: 0.7}, RIGHT),
+        ({LEFT: 0.1, MIDDLE: 0.5, RIGHT: 0.4}, MIDDLE),
+    ],
+)
+def test_most_likely_takes_the_largest_ties_to_left_then_middle(distribution, expected):
+    assert most_likely(distribution) == expected
+
+
+def test_most_likely_refuses_a_distribution_missing_a_direction():
+    with pytest.raises(ClassifyError, match=re.escape("the distribution must hold exactly LEFT, MIDDLE, RIGHT")):
+        most_likely({LEFT: 0.5, MIDDLE: 0.5})
+
+
+def test_most_likely_refuses_a_non_finite_value():
+    with pytest.raises(ClassifyError, match=re.escape("the distribution has a negative or non-finite value for RIGHT")):
+        most_likely({LEFT: 0.5, MIDDLE: 0.5, RIGHT: math.nan})
+
+
+# ----------------------------------------------------------------------------
+# 5. evaluate with the logistic estimator and the coach's priors
+# ----------------------------------------------------------------------------
+
+
+def held_out_reference(rows: Sequence[FeatureRow]) -> dict[str, dict[str, float]]:
+    """Each row's reference probabilities from a fit on the other match."""
+    names = FEATURE_SETS["position"]
+    result = {}
+    for match in sorted({r.match_id for r in rows}):
+        train = [r for r in rows if r.match_id != match]
+        test = [r for r in rows if r.match_id == match]
+        for r, p in zip(test, reference_logistic(train, names, LOGISTIC_PENALTY, test)):
+            result[r.clip_id] = p
+    return result
+
+
+def test_the_logistic_evaluation_records_every_row_s_held_out_probabilities():
+    rows = fit_rows()
+    evaluation = logistic_stage().evaluate(rows, "position", "logistic")
+    expected = held_out_reference(rows)
+    assert set(evaluation.probabilities) == {r.clip_id for r in rows}
+    for clip, distribution in evaluation.probabilities.items():
+        assert_same_distribution(dict(distribution), expected[clip])
+
+
+def test_the_logistic_evaluation_predicts_each_row_s_most_likely_direction():
+    evaluation = logistic_stage().evaluate(fit_rows(), "position", "logistic")
+    for clip, distribution in evaluation.probabilities.items():
+        assert evaluation.predictions[clip] == most_likely(distribution)
+
+
+def test_the_logistic_evaluation_scores_its_own_predictions():
+    rows = fit_rows()
+    evaluation = logistic_stage().evaluate(rows, "position", "logistic")
+    assert evaluation.pooled == score([r.direction for r in rows], [evaluation.predictions[r.clip_id] for r in rows])
+
+
+def test_the_ridge_evaluation_records_no_probabilities_and_is_the_default():
+    rows = fit_rows()
+    default = logistic_stage().evaluate(rows, "position")
+    assert default.probabilities == {}
+    assert default == logistic_stage().evaluate(rows, "position", "ridge")
+
+
+def test_priors_are_used_only_for_the_clips_given():
+    rows = fit_rows()
+    stage = logistic_stage()
+    plain = stage.evaluate(rows, "position", "logistic")
+    chosen = rows[0].clip_id
+    with_prior = stage.evaluate(rows, "position", "logistic", {chosen: PRIOR, rows[1].clip_id: None})
+    for r in rows:
+        if r.clip_id == chosen:
+            assert with_prior.probabilities[chosen] == stage.blend(plain.probabilities[chosen], PRIOR)
+            assert with_prior.probabilities[chosen] != plain.probabilities[chosen]
+        else:
+            assert with_prior.probabilities[r.clip_id] == plain.probabilities[r.clip_id]
+
+
+def test_blended_probabilities_still_sum_to_one():
+    rows = fit_rows()
+    priors = {r.clip_id: PRIOR for r in rows}
+    evaluation = logistic_stage().evaluate(rows, "position", "logistic", priors)
+    for distribution in evaluation.probabilities.values():
+        assert sum(distribution.values()) == pytest.approx(1.0, abs=1e-12)
+
+
+def test_a_one_hot_prior_on_the_truth_at_weight_one_makes_every_such_row_correct():
+    rows = fit_rows()
+    stage = logistic_stage(**{CONFIG_KEY_COACH_WEIGHT: 1.0})
+    plain = stage.evaluate(rows, "position", "logistic")
+    wrong = [r for r in rows if plain.predictions[r.clip_id] != r.direction]
+    assert wrong, "the case must hold a row the model gets wrong"
+    given = rows[: len(rows) // 2] + wrong
+    priors = {r.clip_id: {d: 1.0 if d == r.direction else 0.0 for d in DIRECTIONS} for r in given}
+    evaluation = stage.evaluate(rows, "position", "logistic", priors)
+    for r in rows:
+        if r.clip_id in priors:
+            assert evaluation.predictions[r.clip_id] == r.direction
+        else:
+            assert evaluation.predictions[r.clip_id] == plain.predictions[r.clip_id]
+
+
+def test_a_bad_prior_is_refused_naming_it():
+    rows = fit_rows()
+    with pytest.raises(ClassifyError, match=re.escape("the rules' distribution has a negative or non-finite value for LEFT")):
+        logistic_stage().evaluate(rows, "position", "logistic", {rows[0].clip_id: dict(PRIOR, LEFT=-1.0)})
+
+
+def test_a_prior_for_a_clip_not_in_the_rows_changes_nothing():
+    rows = fit_rows()
+    stage = logistic_stage()
+    plain = stage.evaluate(rows, "position", "logistic")
+    assert stage.evaluate(rows, "position", "logistic", {"elsewhere/1": PRIOR}) == plain
+
+
+def test_the_ridge_still_reproduces_its_own_reference_under_the_new_keys():
+    """The logistic keys leave the ridge alone: changing all four moves no ridge prediction."""
+    rows = fit_rows()
+    base = logistic_stage().evaluate(rows, "position")
+    moved = logistic_stage(**{
+        CONFIG_KEY_LOGISTIC_PENALTY: 7.0, CONFIG_KEY_MAX_ITERATIONS: 3,
+        CONFIG_KEY_TOLERANCE: 0.5, CONFIG_KEY_COACH_WEIGHT: 1.0,
+    }).evaluate(rows, "position")
+    assert moved == base

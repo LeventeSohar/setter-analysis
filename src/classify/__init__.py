@@ -2,6 +2,7 @@
 
 from src.classify.classifier import (
     DIRECTIONS,
+    ESTIMATORS,
     FEATURE_SETS,
     ClassifyError,
     ConfigLike,
@@ -10,11 +11,13 @@ from src.classify.classifier import (
     Evaluation,
     FeatureRow,
     Scores,
+    most_likely,
     score,
 )
 
 __all__ = [
     "DIRECTIONS",
+    "ESTIMATORS",
     "FEATURE_SETS",
     "ClassifyError",
     "ConfigLike",
@@ -23,5 +26,6 @@ __all__ = [
     "Evaluation",
     "FeatureRow",
     "Scores",
+    "most_likely",
     "score",
 ]

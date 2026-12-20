@@ -280,6 +280,21 @@ classify:
   # penalised: the net-shoulders study's, so the study's saved scores
   # reproduce exactly. Not tuned on the 90 reviewed sets, and must not be.
   ridge_penalty: 10
+  # L2 penalty of the class-balanced multinomial logistic regression (FR-34's
+  # logistic estimator, 2026-12-20), on the standardised inputs' weights, the
+  # intercepts not penalised. 1.0 is the textbook default, a starting value:
+  # not tuned on the 90 reviewed sets, and must not be.
+  logistic_penalty: 1.0
+  # Newton's method for that fit: it stops when no coefficient moves by the
+  # tolerance, and fails if that takes more steps than the maximum. Solver
+  # settings, not thresholds on the data; a fit of these sizes converges in a
+  # handful of steps.
+  logistic_max_iterations: 50
+  logistic_tolerance: 1.0e-9
+  # The coach's rules' share of the blended distribution where a rule fires
+  # (FR-35): 0.3 rules, 0.7 model, the developer's choice 2026-12-20, fixed
+  # before the held-out evaluation and not tuned.
+  coach_weight: 0.3
 
 set:
   # A lowest point of the ball's image path counts as a reversal when it falls

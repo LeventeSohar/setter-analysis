@@ -1,18 +1,20 @@
 """
 Tests for ``tools/analyse_rally.py``, the single-rally runner (FR-21).
 
-The tool composes the corpus runner's chain and FR-34's ``position`` model. Its
-own logic is what is tested here: why the chain gave no position
-(``stopped``), the model's held-out precision for one zone (``precision``), the
-zone and its confidence (``predict``), and the command line (``main``): the row
-it hands the chain, its exit codes, its JSON and ``--output``.
+The tool composes the corpus runner's chain, FR-34's ``position`` model with
+the logistic estimator, and the coach's rules (FR-35). Its own logic is what is
+tested here: why the chain gave no position (``stopped``), the zone, its
+distributions and its confidence (``predict``), and the command line
+(``main``): the row it hands the chain, its exit codes, its JSON and
+``--output``. The expected blend is computed here from the docstring's rule,
+``(1 - w) * model + w * rules``, never read back from the tool.
 
 No video, no model, no OpenCV, no other stage (NFR-R8). ``run_corpus.run_clip``
 is replaced by a stand-in returning a summary dict, ``frame_count`` (cv2) by one
-returning a header count, and ``REVIEWED`` by a small synthetic table written
-under ``tmp_path``. ``frame_count`` itself is tested against a stand-in ``cv2``
+returning a header count, ``REVIEWED`` by a small synthetic table and ``RULES``
+by a one-rule file, both written under ``tmp_path``. ``frame_count`` itself is tested against a stand-in ``cv2``
 module, so nothing is opened. The config is a stub with no defaults, or a file
-holding only the classifier's key.
+holding only the classifier's keys.
 """
 
 from __future__ import annotations
@@ -30,7 +32,11 @@ from typing import Any
 import pytest
 
 from src.classify.classifier import (
+    CONFIG_KEY_COACH_WEIGHT,
+    CONFIG_KEY_LOGISTIC_PENALTY,
+    CONFIG_KEY_MAX_ITERATIONS,
     CONFIG_KEY_PENALTY,
+    CONFIG_KEY_TOLERANCE,
     DIRECTIONS,
     DirectionClassifier,
     FeatureRow,
@@ -40,10 +46,10 @@ from tools import analyse_rally, run_corpus
 from tools.analyse_rally import (
     CLIP_GROUP,
     CONFIDENCE_PARTS,
+    ESTIMATOR,
     FEATURE_SET,
     checksum,
     main,
-    precision,
     predict,
     stopped,
 )
@@ -53,8 +59,16 @@ LEFT, MIDDLE, RIGHT = DIRECTIONS
 REAL_FRAME_COUNT = analyse_rally.frame_count
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-# Chosen for the tests, not read from the shipped config.
+# Chosen for the tests, not read from the shipped config (test_config.py pins
+# that). COACH_WEIGHT is low enough that the rule below does not overturn the
+# model at the probe, FLIPPING_WEIGHT high enough that it does (both asserted).
 PENALTY = 10.0
+LOGISTIC_PENALTY = 1.0
+MAX_ITERATIONS = 100
+TOLERANCE_YAML = "1.0e-10"  # PyYAML reads "1e-10", with no point, as a string
+TOLERANCE = float(TOLERANCE_YAML)
+COACH_WEIGHT = 0.3
+FLIPPING_WEIGHT = 0.5
 
 # The header count the stand-in ``frame_count`` reports.
 FRAMES = 300
@@ -76,8 +90,26 @@ class StubConfig:
         return self._values[key]
 
 
-def stub_config() -> StubConfig:
-    return StubConfig({CONFIG_KEY_PENALTY: PENALTY})
+def stub_config(**overrides: object) -> StubConfig:
+    """Every key the classifier reads, at the test values, overridden by key."""
+    values: dict[str, object] = {
+        CONFIG_KEY_PENALTY: PENALTY,
+        CONFIG_KEY_LOGISTIC_PENALTY: LOGISTIC_PENALTY,
+        CONFIG_KEY_MAX_ITERATIONS: MAX_ITERATIONS,
+        CONFIG_KEY_TOLERANCE: TOLERANCE,
+        CONFIG_KEY_COACH_WEIGHT: COACH_WEIGHT,
+    }
+    values.update(overrides)
+    return StubConfig(values)
+
+
+def config_text(weight: float = COACH_WEIGHT) -> str:
+    """A config file's text holding only the classifier's keys."""
+    return (
+        f"classify:\n  ridge_penalty: {PENALTY}\n  logistic_penalty: {LOGISTIC_PENALTY}\n"
+        f"  logistic_max_iterations: {MAX_ITERATIONS}\n  logistic_tolerance: {TOLERANCE_YAML}\n"
+        f"  coach_weight: {weight}\n"
+    )
 
 
 # ----------------------------------------------------------------------------
@@ -105,13 +137,21 @@ TABLE = [
 ]
 
 # A setter at 0.6 m from the net and 1.0 m across. The position model says
-# LEFT; the distance model alone says MIDDLE (asserted below, not assumed).
+# LEFT; the distance model alone does not (asserted below, not assumed).
 NET, LATERAL = 0.6, 1.0
+# A setter mid-court, where the test rule does not fire.
+MID_LATERAL = 4.5
 
-# Measured on TABLE by ``evaluate`` (position, leave one match out),
-# 2026-12-19: LEFT predicted 4 times, 3 of them LEFT, every LEFT found. So
-# LEFT's precision is 3/4 while its recall is 1 and the accuracy 8/10.
-LEFT_PRECISION = 0.75
+# The test's rules file: one rule, firing below RULE_MAX_LATERAL metres from
+# the left sideline (so at LATERAL, and on the table's LEFT rows, but not at
+# MID_LATERAL), its weights a coach's "it goes to the middle".
+RULE_ID = "left_side_goes_middle"
+RULE_MAX_LATERAL = 2.0
+RULE_DISTRIBUTION = {LEFT: 0.0, MIDDLE: 1.0, RIGHT: 0.0}
+RULES_HEADER = (
+    "rule_id,description,net_distance_min,net_distance_max,"
+    "lateral_position_min,lateral_position_max,left,middle,right"
+)
 
 
 def write_table(path: Path, rows=TABLE) -> Path:
@@ -123,12 +163,47 @@ def write_table(path: Path, rows=TABLE) -> Path:
     return path
 
 
+def write_rules(path: Path, *lines: str) -> Path:
+    """A rules file: the header, then the lines as given."""
+    path.write_text("\n".join((RULES_HEADER, *lines)) + "\n", encoding="utf-8")
+    return path
+
+
+RULE_LINE = f"{RULE_ID},test rule,,,,{RULE_MAX_LATERAL},0,1,0"
+
+
 @pytest.fixture(name="table")
 def table_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """The synthetic table, standing in for ``corpus/reviewed_features.csv``."""
+    """The synthetic table and rules, standing in for the corpus's files."""
     path = write_table(tmp_path / "reviewed.csv")
     monkeypatch.setattr(analyse_rally, "REVIEWED", path)
+    monkeypatch.setattr(analyse_rally, "RULES", write_rules(tmp_path / "rules.csv", RULE_LINE))
     return path
+
+
+def table_priors() -> dict[str, Any]:
+    """The test rule's prior per table row, from the rule's statement, not the rules module."""
+    return {
+        clip: (RULE_DISTRIBUTION if lateral < RULE_MAX_LATERAL else None)
+        for clip, _, _, _, lateral in TABLE
+    }
+
+
+def model_probabilities(net: float, lateral: float) -> dict[str, float]:
+    """The logistic position model fitted on the whole table, at one setter position."""
+    model = DirectionClassifier(stub_config()).fit(feature_rows(), FEATURE_SET, "logistic")
+    return model.probabilities(FeatureRow("x", "", "", net, None, lateral))
+
+
+def mix(model: dict[str, float], prior: dict[str, float], weight: float) -> dict[str, float]:
+    """The docstring's blend: ``weight`` to the rules, the rest to the model."""
+    return {d: (1 - weight) * model[d] + weight * prior[d] for d in DIRECTIONS}
+
+
+def first_largest(distribution: dict[str, float]) -> str:
+    """The most likely direction, ties to the first of LEFT, MIDDLE, RIGHT."""
+    top = max(distribution.values())
+    return next(d for d in DIRECTIONS if distribution[d] == top)
 
 
 def feature_rows() -> list[FeatureRow]:
@@ -182,25 +257,13 @@ def test_the_reviewed_table_is_the_corpus_s():
     assert analyse_rally.REVIEWED == REPO_ROOT / "corpus" / "reviewed_features.csv"
 
 
-def test_the_docstring_s_held_out_accuracy_is_the_shipped_table_s():
-    """The docstring: '40 of 90 leave one match out, against 39 for always
-    MIDDLE'. Read from the docstring and checked against the shipped table and
-    config, so neither number is restated here."""
-    from src.config.loader import load_config
+def test_the_rules_file_is_the_corpus_s():
+    assert analyse_rally.RULES == REPO_ROOT / "corpus" / "coach_rules.csv"
 
-    hit = re.search(
-        r"(\d+) of (\d+)\s+leave one match out, against (\d+) for always MIDDLE",
-        analyse_rally.__doc__,
-    )
-    assert hit, "the docstring no longer states the model's held-out accuracy"
-    correct, total, majority = (int(g) for g in hit.groups())
-    stage = DirectionClassifier(load_config(REPO_ROOT / "config" / "default.yaml"))
-    rows = read_rows(REPO_ROOT / "corpus" / "reviewed_features.csv")
-    position = stage.evaluate(rows, FEATURE_SET).pooled
-    always = stage.evaluate(rows, "majority")
-    assert (position.correct, position.total) == (correct, total)
-    assert always.pooled.correct == majority
-    assert set(always.predictions.values()) == {MIDDLE}
+
+def test_the_estimator_is_the_logistic_one():
+    """The docstring: 'with the logistic estimator ... for probabilities'."""
+    assert ESTIMATOR == "logistic"
 
 
 def test_importing_the_tool_does_not_import_cv2():
@@ -288,97 +351,143 @@ def test_a_zero_frame_or_zero_track_is_found_not_missing():
 
 
 # ----------------------------------------------------------------------------
-# precision
-# ----------------------------------------------------------------------------
-
-# Rows are the true direction, columns the predicted, LEFT, MIDDLE, RIGHT.
-# LEFT predicted 3 times, 2 right; MIDDLE 6 times, 3 right; RIGHT once, right.
-# The recalls are 2/3, 3/4 and 1/3, so precision and recall differ for MIDDLE
-# and RIGHT.
-CONFUSION = ((2, 1, 0), (1, 3, 0), (0, 2, 1))
-
-
-@pytest.mark.parametrize(
-    "zone, expected", [(LEFT, 2 / 3), (MIDDLE, 3 / 6), (RIGHT, 1 / 1)]
-)
-def test_precision_is_the_share_of_a_zone_s_predictions_that_were_right(zone: str, expected: float):
-    assert precision(CONFUSION, zone) == pytest.approx(expected)
-
-
-def test_precision_is_not_recall():
-    middle = DIRECTIONS.index(MIDDLE)
-    recall = CONFUSION[middle][middle] / sum(CONFUSION[middle])
-    assert precision(CONFUSION, MIDDLE) != pytest.approx(recall)
-
-
-def test_a_zone_never_predicted_has_precision_zero():
-    confusion = ((1, 0, 0), (0, 1, 0), (1, 1, 0))
-    assert precision(confusion, RIGHT) == 0.0
-
-
-def test_an_empty_confusion_has_precision_zero_for_every_zone():
-    for zone in DIRECTIONS:
-        assert precision(((0, 0, 0),) * 3, zone) == 0.0
-
-
-# ----------------------------------------------------------------------------
-# predict
+# predict: the zone and the distributions
 # ----------------------------------------------------------------------------
 
 
-def test_the_table_s_left_precision_is_the_one_measured(table):
-    """Pins the comment on LEFT_PRECISION to the table, so a changed table fails here."""
-    evaluation = DirectionClassifier(stub_config()).evaluate(feature_rows(), FEATURE_SET)
-    assert precision(evaluation.pooled.confusion, LEFT) == LEFT_PRECISION
-    left = DIRECTIONS.index(LEFT)
-    assert LEFT_PRECISION != evaluation.pooled.accuracy
-    assert LEFT_PRECISION != evaluation.pooled.confusion[left][left] / sum(evaluation.pooled.confusion[left])
+def test_at_the_probe_the_model_says_left_and_the_rule_pulls_to_middle(table):
+    """The case discriminates: the rule disagrees with the model, and only the
+    heavier weight lets it overturn the model's answer."""
+    model = model_probabilities(NET, LATERAL)
+    assert first_largest(model) == LEFT
+    assert first_largest(RULE_DISTRIBUTION) == MIDDLE
+    assert first_largest(mix(model, RULE_DISTRIBUTION, COACH_WEIGHT)) == LEFT
+    assert first_largest(mix(model, RULE_DISTRIBUTION, FLIPPING_WEIGHT)) == MIDDLE
 
 
-def test_the_zone_is_the_position_model_s_fitted_on_the_table(table):
-    """And not the distance model's, which answers differently here."""
+def test_the_zone_is_the_most_likely_direction_of_the_blend(table):
+    expected = mix(model_probabilities(NET, LATERAL), RULE_DISTRIBUTION, COACH_WEIGHT)
+    result = predict(summary(), stub_config())
+    assert result["zone"] == first_largest(expected) == LEFT
+    assert result["probabilities"] == {d: round(expected[d], 3) for d in DIRECTIONS}
+
+
+def test_a_heavy_enough_coach_weight_overturns_the_model(table):
+    """So the zone is the blend's, not the model's."""
+    result = predict(summary(), stub_config(**{CONFIG_KEY_COACH_WEIGHT: FLIPPING_WEIGHT}))
+    assert result["zone"] == MIDDLE
+    assert first_largest(result["modelProbabilities"]) == LEFT
+    assert result["coachRules"]["weight"] == FLIPPING_WEIGHT
+
+
+def test_a_coach_weight_of_zero_leaves_the_model_s_distribution(table):
+    result = predict(summary(), stub_config(**{CONFIG_KEY_COACH_WEIGHT: 0.0}))
+    assert result["probabilities"] == result["modelProbabilities"]
+    assert result["coachRules"]["fired"] == [RULE_ID]
+
+
+def test_the_model_probabilities_are_the_unblended_model_s(table):
+    model = model_probabilities(NET, LATERAL)
+    result = predict(summary(), stub_config())
+    assert result["modelProbabilities"] == {d: round(model[d], 3) for d in DIRECTIONS}
+    assert result["modelProbabilities"] != result["probabilities"]
+
+
+def test_where_no_rule_fires_the_blend_is_the_model(table):
+    model = model_probabilities(NET, MID_LATERAL)
+    result = predict(summary(lateral_position=MID_LATERAL), stub_config())
+    assert result["coachRules"]["fired"] == []
+    assert result["coachRules"]["distribution"] is None
+    assert result["probabilities"] == result["modelProbabilities"] == {d: round(model[d], 3) for d in DIRECTIONS}
+    assert result["zone"] == first_largest(model)
+    assert result["confidenceParts"]["zone_probability"] == round(model[result["zone"]], 3)
+
+
+def test_the_rules_report_what_fired_its_distribution_and_the_weight(table):
+    assert predict(summary(), stub_config())["coachRules"] == {
+        "fired": [RULE_ID],
+        "distribution": RULE_DISTRIBUTION,
+        "weight": COACH_WEIGHT,
+    }
+
+
+def test_two_rules_firing_are_both_reported_and_their_mean_is_blended(table, tmp_path, monkeypatch):
+    close = "close_goes_right"
+    monkeypatch.setattr(
+        analyse_rally, "RULES",
+        write_rules(tmp_path / "two.csv", RULE_LINE, f"{close},test rule,,{NET + 1},,,0,0,1"),
+    )
+    mean = {LEFT: 0.0, MIDDLE: 0.5, RIGHT: 0.5}
+    result = predict(summary(), stub_config())
+    assert result["coachRules"]["fired"] == [RULE_ID, close]
+    assert result["coachRules"]["distribution"] == mean
+    expected = mix(model_probabilities(NET, LATERAL), mean, COACH_WEIGHT)
+    assert result["probabilities"] == {d: round(expected[d], 3) for d in DIRECTIONS}
+
+
+def test_the_zone_is_the_position_model_s_not_the_distance_model_s(table):
     stage = DirectionClassifier(stub_config())
     probe = FeatureRow("x", "", "", NET, None, LATERAL)
-    position = stage.fit(read_rows(table), "position").predict(probe)
-    distance = stage.fit(read_rows(table), "distance").predict(probe)
-    assert position != distance
-    assert predict(summary(), stub_config())["zone"] == position == LEFT
+    distance = stage.fit(feature_rows(), "distance", "logistic").probabilities(probe)
+    assert first_largest(mix(distance, RULE_DISTRIBUTION, COACH_WEIGHT)) != LEFT
+    assert predict(summary(), stub_config())["zone"] == LEFT
 
 
 @pytest.mark.parametrize("net, lateral", [(1.2, 8.0), (0.6, 4.5), (0.3, 8.0), (1.2, 1.0)])
-def test_the_zone_agrees_with_the_fitted_model_across_the_court(table, net: float, lateral: float):
-    stage = DirectionClassifier(stub_config())
-    expected = stage.fit(read_rows(table), FEATURE_SET).predict(FeatureRow("x", "", "", net, None, lateral))
-    assert predict(summary(net_distance=net, lateral_position=lateral), stub_config())["zone"] == expected
+def test_the_zone_agrees_with_the_blend_across_the_court(table, net: float, lateral: float):
+    model = model_probabilities(net, lateral)
+    blended = mix(model, RULE_DISTRIBUTION, COACH_WEIGHT) if lateral < RULE_MAX_LATERAL else model
+    result = predict(summary(net_distance=net, lateral_position=lateral), stub_config())
+    assert result["zone"] == first_largest(blended)
 
 
-def test_the_table_is_read_when_predicting_not_when_imported(tmp_path, monkeypatch):
+def test_the_table_is_read_when_predicting_not_when_imported(tmp_path, monkeypatch, table):
     """Flipping the table's labels moves the answer, so the patched table is the one used."""
     flipped = [(c, m, {LEFT: RIGHT, RIGHT: LEFT}.get(d, d), n, lat) for c, m, d, n, lat in TABLE]
     monkeypatch.setattr(analyse_rally, "REVIEWED", write_table(tmp_path / "flipped.csv", flipped))
     assert predict(summary(), stub_config())["zone"] == RIGHT
 
 
-def test_the_model_precision_is_the_held_out_precision_of_the_predicted_zone(table):
-    result = predict(summary(), stub_config())
-    assert result["confidenceParts"]["model_precision"] == LEFT_PRECISION
+def test_the_rules_are_read_when_predicting_not_when_imported(tmp_path, monkeypatch, table):
+    other = "anywhere_goes_left"
+    monkeypatch.setattr(analyse_rally, "RULES", write_rules(tmp_path / "other.csv", f"{other},x,,,0,,1,0,0"))
+    rules = predict(summary(), stub_config())["coachRules"]
+    assert rules["fired"] == [other]
+    assert rules["distribution"] == {LEFT: 1.0, MIDDLE: 0.0, RIGHT: 0.0}
 
 
-def test_the_model_precision_is_rounded_to_three_places(table):
-    """MIDDLE's held-out precision on the table is 2/3."""
-    result = predict(summary(net_distance=0.6, lateral_position=4.5), stub_config())
-    assert result["zone"] == MIDDLE
-    assert result["confidenceParts"]["model_precision"] == round(2 / 3, 3)
+# ----------------------------------------------------------------------------
+# predict: the confidence
+# ----------------------------------------------------------------------------
 
 
-def test_with_every_stage_at_one_the_confidence_is_the_model_s_precision(table):
-    assert predict(summary(), stub_config())["confidence"] == LEFT_PRECISION
+def blended_zone_probability() -> float:
+    """The test probe's blended probability of LEFT, rounded as reported."""
+    expected = mix(model_probabilities(NET, LATERAL), RULE_DISTRIBUTION, COACH_WEIGHT)
+    return round(expected[LEFT], 3)
+
+
+def test_the_zone_probability_is_the_blended_not_the_model_s(table):
+    model = model_probabilities(NET, LATERAL)
+    part = predict(summary(), stub_config())["confidenceParts"]["zone_probability"]
+    assert part == blended_zone_probability()
+    assert part != round(model[LEFT], 3)
+
+
+def test_the_zone_probability_is_rounded_to_three_places(table):
+    raw = mix(model_probabilities(NET, LATERAL), RULE_DISTRIBUTION, COACH_WEIGHT)[LEFT]
+    assert raw != round(raw, 3)
+    assert predict(summary(), stub_config())["confidenceParts"]["zone_probability"] == round(raw, 3)
+
+
+def test_with_every_stage_at_one_the_confidence_is_the_zone_probability(table):
+    assert predict(summary(), stub_config())["confidence"] == blended_zone_probability()
 
 
 def test_the_confidence_is_the_smallest_part_never_the_average(table):
-    parts = {"fr67_confidence": 0.82, "fr8_confidence": 0.9, "fr29_confidence": 0.95, "fr10_confidence": 0.55}
+    parts = {"fr67_confidence": 0.82, "fr8_confidence": 0.9, "fr29_confidence": 0.95, "fr10_confidence": 0.35}
     result = predict(summary(**parts), stub_config())
-    values = [*parts.values(), LEFT_PRECISION]
+    values = [*parts.values(), blended_zone_probability()]
     assert result["confidence"] == min(values) == parts["fr10_confidence"]
     assert result["confidence"] != pytest.approx(sum(values) / len(values))
 
@@ -389,22 +498,29 @@ def test_each_stage_part_can_cap_the_confidence(table, key: str):
     assert predict(summary(**{key: low}), stub_config())["confidence"] == low
 
 
-def test_the_parts_reported_are_the_stages_and_the_model_s(table):
+def test_the_zone_probability_caps_stages_above_it(table):
+    stages = {key: 0.9 for key in CONFIDENCE_PARTS}
+    assert blended_zone_probability() < 0.9
+    assert predict(summary(**stages), stub_config())["confidence"] == blended_zone_probability()
+
+
+def test_the_parts_reported_are_the_stages_and_the_zone_probability(table):
     parts = predict(summary(), stub_config())["confidenceParts"]
-    assert set(parts) == {*CONFIDENCE_PARTS, "model_precision"}
+    assert set(parts) == {*CONFIDENCE_PARTS, "zone_probability"}
+    assert "model_precision" not in parts
 
 
 @pytest.mark.parametrize("value", [0.0, 0.01])
 def test_fr5_s_confidence_is_not_a_part_even_when_present(table, value: float):
     result = predict(summary(fr5_confidence=value), stub_config())
     assert "fr5_confidence" not in result["confidenceParts"]
-    assert result["confidence"] == LEFT_PRECISION
+    assert result["confidence"] == blended_zone_probability()
 
 
 def test_fr4_s_confidence_is_not_a_part_even_when_present(table):
     result = predict(summary(fr4_confidence=0.01), stub_config())
     assert "fr4_confidence" not in result["confidenceParts"]
-    assert result["confidence"] == LEFT_PRECISION
+    assert result["confidence"] == blended_zone_probability()
 
 
 def test_parts_absent_from_the_summary_are_skipped_and_reported_as_none(table):
@@ -412,26 +528,34 @@ def test_parts_absent_from_the_summary_are_skipped_and_reported_as_none(table):
     for key in ("fr8_confidence", "fr29_confidence", "fr10_confidence"):
         del s[key]
     result = predict(s, stub_config())
-    assert result["confidence"] == LEFT_PRECISION
+    assert result["confidence"] == blended_zone_probability()
     assert [result["confidenceParts"][k] for k in ("fr8_confidence", "fr29_confidence", "fr10_confidence")] == [None] * 3
     assert result["confidenceParts"]["fr67_confidence"] == 0.9
 
 
 def test_a_part_recorded_as_none_is_skipped_too(table):
     result = predict(summary(fr10_confidence=None, fr8_confidence=0.8), stub_config())
-    assert result["confidence"] == LEFT_PRECISION
+    assert result["confidence"] == blended_zone_probability()
 
 
 def test_a_stage_part_of_zero_is_counted_not_skipped(table):
     assert predict(summary(fr29_confidence=0.0), stub_config())["confidence"] == 0.0
 
 
-def test_the_model_is_described_with_its_held_out_count(table):
-    evaluation = DirectionClassifier(stub_config()).evaluate(feature_rows(), FEATURE_SET)
-    model = predict(summary(), stub_config())["model"]
-    assert model == {
+# ----------------------------------------------------------------------------
+# predict: the model's description, the config and the rules file
+# ----------------------------------------------------------------------------
+
+
+def test_the_model_is_described_with_its_held_out_count_with_the_rules(table):
+    stage = DirectionClassifier(stub_config())
+    with_rules = stage.evaluate(feature_rows(), FEATURE_SET, "logistic", table_priors()).pooled
+    without = stage.evaluate(feature_rows(), FEATURE_SET, "logistic").pooled
+    assert with_rules.correct != without.correct
+    assert predict(summary(), stub_config())["model"] == {
         "featureSet": FEATURE_SET,
-        "heldOut": f"{evaluation.pooled.correct}/{len(TABLE)} leave one match out",
+        "estimator": "logistic",
+        "heldOut": f"{with_rules.correct}/{len(TABLE)} leave one match out, with the rules",
     }
 
 
@@ -440,6 +564,34 @@ def test_predict_uses_the_config_s_penalty(table):
 
     with pytest.raises(ClassifyError, match=r"classify\.ridge_penalty is not available"):
         predict(summary(), StubConfig({}))
+
+
+def test_predict_reads_the_coach_weight_from_the_config(table):
+    from src.classify.classifier import ClassifyError
+
+    values = {k: stub_config().get(k) for k in (
+        CONFIG_KEY_PENALTY, CONFIG_KEY_LOGISTIC_PENALTY, CONFIG_KEY_MAX_ITERATIONS, CONFIG_KEY_TOLERANCE,
+    )}
+    with pytest.raises(ClassifyError, match=re.escape(f"{CONFIG_KEY_COACH_WEIGHT} is not available")):
+        predict(summary(), StubConfig(values))
+
+
+def test_a_bad_rules_file_raises_naming_its_row_and_rule(table, tmp_path, monkeypatch):
+    from src.coach.rules import RuleError
+
+    bad = write_rules(tmp_path / "bad.csv", "zeroes,x,,,,2,0,0,0")
+    monkeypatch.setattr(analyse_rally, "RULES", bad)
+    with pytest.raises(RuleError, match=re.escape(f"{bad} row 2 (zeroes): the weights are all zero")):
+        predict(summary(), stub_config())
+
+
+def test_a_missing_rules_file_raises_naming_it(table, tmp_path, monkeypatch):
+    from src.coach.rules import RuleError
+
+    missing = tmp_path / "no_rules.csv"
+    monkeypatch.setattr(analyse_rally, "RULES", missing)
+    with pytest.raises(RuleError, match=re.escape(f"{missing} cannot be read")):
+        predict(summary(), stub_config())
 
 
 # ----------------------------------------------------------------------------
@@ -460,7 +612,7 @@ def rally_fixture(tmp_path: Path, table, monkeypatch: pytest.MonkeyPatch) -> typ
     clip.parent.mkdir()
     clip.write_bytes(b"not a video, only bytes to checksum" * 100)
     config = tmp_path / "config.yaml"
-    config.write_text(f"classify:\n  ridge_penalty: {PENALTY}\n", encoding="utf-8")
+    config.write_text(config_text(), encoding="utf-8")
     state = types.SimpleNamespace(
         clip=clip, config=config, summary=summary(clip_id=f"{CLIP_GROUP}/rally_0042"),
         calls=[], counted=[], answers=[],
@@ -545,7 +697,7 @@ def test_with_last_given_main_runs_without_opencv(rally, monkeypatch):
 
 
 def test_a_clip_with_a_position_exits_zero_with_the_zone_and_its_confidence(rally, capsys):
-    rally.summary = summary(clip_id=f"{CLIP_GROUP}/rally_0042", fr10_confidence=0.55)
+    rally.summary = summary(clip_id=f"{CLIP_GROUP}/rally_0042", fr10_confidence=0.45)
     assert run(rally, "--first", "15", "--last", "404") == 0
     result = json.loads(capsys.readouterr().out)
     assert result["clip"] == str(rally.clip.resolve())
@@ -553,9 +705,12 @@ def test_a_clip_with_a_position_exits_zero_with_the_zone_and_its_confidence(rall
     assert result["setContact"] == rally.summary["set_contact"]
     assert result["setterPosition"] == {"netDistance": NET, "lateralPosition": LATERAL}
     assert result["zone"] == LEFT
-    assert result["confidence"] == 0.55
-    assert result["confidenceParts"]["model_precision"] == LEFT_PRECISION
+    assert result["confidence"] == 0.45
+    expected = mix(model_probabilities(NET, LATERAL), RULE_DISTRIBUTION, COACH_WEIGHT)
+    assert result["confidenceParts"]["zone_probability"] == round(expected[LEFT], 3)
     assert result["model"]["featureSet"] == FEATURE_SET
+    assert result["model"]["estimator"] == "logistic"
+    assert result["coachRules"]["fired"] == [RULE_ID]
     assert "reason" not in result
 
 
@@ -718,7 +873,7 @@ def test_the_rerun_is_the_same_clip_config_and_fingerprint(rally):
 
 
 def test_the_rerun_s_parts_are_the_ones_used(rally, capsys):
-    """The stale summary would give LEFT_PRECISION; the rerun's FR-10 part caps it."""
+    """The stale summary would give the zone probability; the rerun's FR-10 part caps it."""
     rally.answers = [stale(), summary(clip_id=f"{CLIP_GROUP}/rally_0042", fr10_confidence=0.2, fr8_confidence=0.3)]
     assert run(rally) == 0
     result = json.loads(capsys.readouterr().out)
@@ -815,6 +970,52 @@ def test_a_failure_while_predicting_is_not_called_a_chain_failure(rally, tmp_pat
     monkeypatch.setattr(analyse_rally, "REVIEWED", tmp_path / "nowhere.csv")
     assert run(rally) == 1
     assert "the chain failed" not in capsys.readouterr().err
+
+
+def test_a_bad_rules_file_exits_one_with_its_message(rally, tmp_path, monkeypatch, capsys):
+    bad = write_rules(tmp_path / "bad_rules.csv", "r1,x,,,,abc,0,1,0")
+    monkeypatch.setattr(analyse_rally, "RULES", bad)
+    assert run(rally) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.strip() == f"error: {bad} row 2 (r1): lateral_position_max is 'abc', not a number"
+
+
+def test_a_missing_rules_file_exits_one_naming_it(rally, tmp_path, monkeypatch, capsys):
+    missing = tmp_path / "no_rules.csv"
+    monkeypatch.setattr(analyse_rally, "RULES", missing)
+    assert run(rally) == 1
+    assert f"error: {missing} cannot be read" in capsys.readouterr().err
+
+
+def test_nothing_is_written_when_the_rules_file_is_bad(rally, tmp_path, monkeypatch):
+    monkeypatch.setattr(analyse_rally, "RULES", write_rules(tmp_path / "bad.csv", "r1,x,,,,,1,1,1"))
+    out = tmp_path / "never.json"
+    assert run(rally, "--output", str(out)) == 1
+    assert not out.exists()
+
+
+def test_a_stopped_chain_never_reads_the_rules(rally, tmp_path, monkeypatch):
+    """No zone is predicted, so a bad rules file does not turn exit 2 into 1."""
+    monkeypatch.setattr(analyse_rally, "RULES", tmp_path / "no_rules.csv")
+    rally.summary = summary(serve_contact=None)
+    assert run(rally) == 2
+
+
+def test_a_coach_weight_above_one_in_the_config_exits_one_naming_it(rally, capsys):
+    rally.config.write_text(config_text(weight=1.5), encoding="utf-8")
+    assert run(rally) == 1
+    assert f"{CONFIG_KEY_COACH_WEIGHT} must be at most 1, got 1.5" in capsys.readouterr().err
+
+
+def test_the_printed_result_carries_the_rules_and_both_distributions(rally, capsys):
+    assert run(rally) == 0
+    result = json.loads(capsys.readouterr().out)
+    model = model_probabilities(NET, LATERAL)
+    blended = mix(model, RULE_DISTRIBUTION, COACH_WEIGHT)
+    assert result["modelProbabilities"] == {d: round(model[d], 3) for d in DIRECTIONS}
+    assert result["probabilities"] == {d: round(blended[d], 3) for d in DIRECTIONS}
+    assert result["coachRules"] == {"fired": [RULE_ID], "distribution": RULE_DISTRIBUTION, "weight": COACH_WEIGHT}
 
 
 # ----------------------------------------------------------------------------

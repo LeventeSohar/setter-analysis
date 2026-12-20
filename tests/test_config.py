@@ -112,6 +112,10 @@ EXPECTED_SET_VALUES = {
     "features.min_shoulder_frames": 3,
     "features.min_shoulder_consistency": 0.6,
     "classify.ridge_penalty": 10,
+    "classify.logistic_penalty": 1.0,
+    "classify.logistic_max_iterations": 50,
+    "classify.logistic_tolerance": 1.0e-9,
+    "classify.coach_weight": 0.3,
 }
 EXPECTED_UNSET_KEYS = (
     "detector.crop_margin",

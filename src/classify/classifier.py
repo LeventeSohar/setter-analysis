@@ -50,6 +50,22 @@ study warns that the best of several on these three matches is not an
 independent estimate. ``fit`` fits a feature set's model on all the rows for
 the rally runner (FR-21, the developer's choice 2026-12-19); its accuracy is
 the held-out one ``evaluate`` reports, not the fit's own.
+
+The logistic estimator and the coach's rules (2026-12-20)
+---------------------------------------------------------
+By the developer's choice, to blend the coach's rules (FR-35) with the model's
+probabilities, ``estimator="logistic"`` fits a class-balanced multinomial
+logistic regression on the same inputs, fills, scaling and class weights as
+the ridge: the weighted negative log-likelihood plus half
+``classify.logistic_penalty`` times the squared weights (intercepts not
+penalised, LEFT's intercept fixed at zero so the fit is unique), minimised by
+Newton's method until no coefficient moves by ``classify.logistic_tolerance``,
+within ``classify.logistic_max_iterations`` steps or ``ClassifyError``. Its
+probabilities are the softmax of the outputs. ``blend`` mixes them with the
+rules' distribution, ``classify.coach_weight`` to the rules, where a rule
+fired; ``evaluate`` takes the rules' distributions per clip as plain data, so
+this stage imports no other. The ridge is unchanged and stays the default.
+The penalty, solver keys and weight are starting values, not tuned on the 90.
 """
 
 from __future__ import annotations
@@ -61,6 +77,11 @@ from typing import Any, Mapping, Optional, Protocol, Sequence
 
 DIRECTIONS = ("LEFT", "MIDDLE", "RIGHT")
 CONFIG_KEY_PENALTY = "classify.ridge_penalty"
+CONFIG_KEY_LOGISTIC_PENALTY = "classify.logistic_penalty"
+CONFIG_KEY_MAX_ITERATIONS = "classify.logistic_max_iterations"
+CONFIG_KEY_TOLERANCE = "classify.logistic_tolerance"
+CONFIG_KEY_COACH_WEIGHT = "classify.coach_weight"
+ESTIMATORS = ("ridge", "logistic")
 
 FEATURE_SETS: Mapping[str, tuple[str, ...]] = {
     "majority": (),
@@ -131,31 +152,64 @@ class Evaluation:
     predictions: Mapping[str, str]
     pooled: Scores
     by_match: Mapping[str, Scores]
+    probabilities: Mapping[str, Mapping[str, float]] = dataclasses.field(default_factory=dict)
 
 
 class DirectionClassifier:
     """Evaluates the study's ridge model on the setter's features (FR-34)."""
 
     def __init__(self, config: ConfigLike) -> None:
-        """Read the penalty up front so an unset key fails here."""
-        try:
-            value = config.get(CONFIG_KEY_PENALTY)
-        except Exception as error:
-            raise ClassifyError(f"{CONFIG_KEY_PENALTY} is not available: {error}") from error
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise ClassifyError(f"{CONFIG_KEY_PENALTY} must be a number, got {value!r}")
-        if not math.isfinite(value) or value < 0:
-            raise ClassifyError(
-                f"{CONFIG_KEY_PENALTY} must be a finite number of at least 0, got {value!r}"
-            )
-        self._penalty = float(value)
+        """Read every key up front so an unset or invalid one fails here."""
+        self._penalty = _read_number(config, CONFIG_KEY_PENALTY, minimum=0.0, inclusive=True)
+        self._logistic_penalty = _read_number(
+            config, CONFIG_KEY_LOGISTIC_PENALTY, minimum=0.0, inclusive=False
+        )
+        self._tolerance = _read_number(config, CONFIG_KEY_TOLERANCE, minimum=0.0, inclusive=False)
+        iterations = _read_number(config, CONFIG_KEY_MAX_ITERATIONS, minimum=0.0, inclusive=False)
+        if iterations != int(iterations):
+            raise ClassifyError(f"{CONFIG_KEY_MAX_ITERATIONS} must be a whole number, got {iterations!r}")
+        self._max_iterations = int(iterations)
+        weight = _read_number(config, CONFIG_KEY_COACH_WEIGHT, minimum=0.0, inclusive=True)
+        if weight > 1:
+            raise ClassifyError(f"{CONFIG_KEY_COACH_WEIGHT} must be at most 1, got {weight!r}")
+        self.coach_weight = weight
 
-    def evaluate(self, rows: Sequence[FeatureRow], feature_set: str) -> Evaluation:
-        """Predict every row from a model fitted on the other matches, and score it."""
+    def blend(
+        self, model: Mapping[str, float], prior: Optional[Mapping[str, float]]
+    ) -> dict[str, float]:
+        """Return the model's distribution mixed with the rules', ``classify.coach_weight`` to the rules.
+
+        With no prior (no rule fired) the model's distribution is returned
+        unchanged. Both must hold exactly the three directions, non-negative.
+        """
+        _check_distribution("the model's distribution", model)
+        if prior is None:
+            return {d: float(model[d]) for d in DIRECTIONS}
+        _check_distribution("the rules' distribution", prior)
+        w = self.coach_weight
+        return {d: (1 - w) * model[d] + w * prior[d] for d in DIRECTIONS}
+
+    def evaluate(
+        self,
+        rows: Sequence[FeatureRow],
+        feature_set: str,
+        estimator: str = "ridge",
+        priors: Optional[Mapping[str, Optional[Mapping[str, float]]]] = None,
+    ) -> Evaluation:
+        """Predict every row from a model fitted on the other matches, and score it.
+
+        With ``estimator="logistic"`` each row also gets its probabilities, and
+        ``priors`` (the coach's distribution per clip id, None or absent where
+        no rule fired) are blended in before the most likely direction is
+        taken. Priors need the logistic estimator.
+        """
         if feature_set not in FEATURE_SETS:
             raise ClassifyError(
                 f"unknown feature set {feature_set!r}; known: {', '.join(FEATURE_SETS)}"
             )
+        self._check_estimator(estimator, feature_set)
+        if priors is not None and estimator != "logistic":
+            raise ClassifyError("the coach's priors are blended with probabilities: use the logistic estimator")
         for row in rows:
             if row.direction not in DIRECTIONS:
                 raise ClassifyError(
@@ -169,6 +223,7 @@ class DirectionClassifier:
             )
         names = FEATURE_SETS[feature_set]
         predictions: dict[str, str] = {}
+        probabilities: dict[str, dict[str, float]] = {}
         for match in matches:
             train = [row for row in rows if row.match_id != match]
             test = [row for row in rows if row.match_id == match]
@@ -177,8 +232,15 @@ class DirectionClassifier:
                 raise ClassifyError(
                     f"holding out {match} leaves no {', '.join(missing)} to train on"
                 )
-            for row, label in zip(test, self._fit_predict(train, test, names)):
-                predictions[row.clip_id] = label
+            if estimator == "ridge":
+                for row, label in zip(test, self._fit_predict(train, test, names)):
+                    predictions[row.clip_id] = label
+                continue
+            model = self._fit_logistic(train, names)
+            for row in test:
+                blended = self.blend(model.probabilities(row), (priors or {}).get(row.clip_id))
+                probabilities[row.clip_id] = blended
+                predictions[row.clip_id] = most_likely(blended)
         pooled = score([r.direction for r in rows], [predictions[r.clip_id] for r in rows])
         by_match = {
             match: score(
@@ -187,21 +249,24 @@ class DirectionClassifier:
             )
             for match in matches
         }
-        return Evaluation(feature_set, predictions, pooled, by_match)
+        return Evaluation(feature_set, predictions, pooled, by_match, probabilities)
 
-    def fit(self, rows: Sequence[FeatureRow], feature_set: str) -> "DirectionModel":
+    def fit(
+        self, rows: Sequence[FeatureRow], feature_set: str, estimator: str = "ridge"
+    ) -> "DirectionModel":
         """Fit one feature set's model on every row, for use on clips outside the evaluation.
 
         Added 2026-12-19 for the rally runner (FR-21), by the developer's
         choice: the same model and settings as ``evaluate``, fitted on all the
         rows; the held-out scores of ``evaluate`` stay its reported accuracy.
-        Raises ``ClassifyError`` for an unknown feature set, a direction not one
-        of the three, or rows missing a direction.
+        Raises ``ClassifyError`` for an unknown feature set or estimator, a
+        direction not one of the three, or rows missing a direction.
         """
         if feature_set not in FEATURE_SETS:
             raise ClassifyError(
                 f"unknown feature set {feature_set!r}; known: {', '.join(FEATURE_SETS)}"
             )
+        self._check_estimator(estimator, feature_set)
         for row in rows:
             if row.direction not in DIRECTIONS:
                 raise ClassifyError(
@@ -211,7 +276,16 @@ class DirectionClassifier:
         missing = [d for d in DIRECTIONS if not any(r.direction == d for r in rows)]
         if missing:
             raise ClassifyError(f"the rows hold no {', '.join(missing)} to fit on")
+        if estimator == "logistic":
+            return self._fit_logistic(rows, FEATURE_SETS[feature_set])
         return self._fit(rows, FEATURE_SETS[feature_set])
+
+    def _check_estimator(self, estimator: str, feature_set: str) -> None:
+        """Refuse an unknown estimator, and the logistic one on a set with no inputs."""
+        if estimator not in ESTIMATORS:
+            raise ClassifyError(f"unknown estimator {estimator!r}; known: {', '.join(ESTIMATORS)}")
+        if estimator == "logistic" and not FEATURE_SETS[feature_set]:
+            raise ClassifyError(f"the logistic estimator needs inputs; {feature_set!r} has none")
 
     def _fit_predict(
         self, train: Sequence[FeatureRow], test: Sequence[FeatureRow], names: Sequence[str]
@@ -220,8 +294,56 @@ class DirectionClassifier:
         model = self._fit(train, names)
         return [model.predict(row) for row in test]
 
+    def _fit_logistic(self, train: Sequence[FeatureRow], names: Sequence[str]) -> "DirectionModel":
+        """Return the class-balanced, L2-penalised multinomial logistic model, fitted by Newton's method.
+
+        The parameters are every class's input weights and the intercepts of
+        MIDDLE and RIGHT (LEFT's is zero). Each step solves the penalised
+        Hessian against the gradient; the fit stops when no parameter moves by
+        the tolerance and raises ``ClassifyError`` if that takes more steps
+        than the configured maximum.
+        """
+        scaled = self._fit(train, names)
+        y = [DIRECTIONS.index(row.direction) for row in train]
+        counts = [y.count(k) for k in range(len(DIRECTIONS))]
+        weights = [len(y) / (len(DIRECTIONS) * counts[k]) for k in y]
+        a = [scaled.design([f if v is None else v for v, f in zip(row.inputs(names), scaled.fills)])
+             for row in train]
+        size, classes = len(a[0]), len(DIRECTIONS)
+        free = [(i, c) for c in range(classes) for i in range(size) if (i, c) != (0, 0)]
+        beta = [[0.0] * classes for _ in range(size)]
+        lam = self._logistic_penalty
+        for _ in range(self._max_iterations):
+            probs = [_softmax([sum(x[i] * beta[i][c] for i in range(size)) for c in range(classes)])
+                     for x in a]
+            gradient = [
+                sum(w * x[i] * (p[c] - (1.0 if k == c else 0.0)) for w, x, p, k in zip(weights, a, probs, y))
+                + (lam * beta[i][c] if i > 0 else 0.0)
+                for i, c in free
+            ]
+            hessian = [
+                [
+                    sum(w * x[i] * x[j] * p[c] * ((1.0 if c == d else 0.0) - p[d])
+                        for w, x, p in zip(weights, a, probs))
+                    + (lam if (i, c) == (j, d) and i > 0 else 0.0)
+                    for j, d in free
+                ]
+                for i, c in free
+            ]
+            step = [row[0] for row in _solve(hessian, [[g] for g in gradient])]
+            for (i, c), delta in zip(free, step):
+                beta[i][c] -= delta
+            if max(abs(delta) for delta in step) < self._tolerance:
+                return dataclasses.replace(
+                    scaled, kind="logistic", coefficients=tuple(tuple(row) for row in beta)
+                )
+        raise ClassifyError(
+            f"the logistic fit did not converge in {self._max_iterations} steps "
+            f"({CONFIG_KEY_MAX_ITERATIONS}, {CONFIG_KEY_TOLERANCE})"
+        )
+
     def _fit(self, train: Sequence[FeatureRow], names: Sequence[str]) -> "DirectionModel":
-        """Return the model fitted on the training rows."""
+        """Return the ridge model fitted on the training rows."""
         y = [DIRECTIONS.index(row.direction) for row in train]
         counts = [y.count(k) for k in range(len(DIRECTIONS))]
         if not names:
@@ -272,23 +394,44 @@ class DirectionModel:
     means: tuple[float, ...] = ()
     scales: tuple[float, ...] = ()
     coefficients: tuple[tuple[float, ...], ...] = ()
+    kind: str = "ridge"
 
     def design(self, row: Sequence[float]) -> list[float]:
         """Return one row's design vector: 1 for the intercept, then its scaled inputs."""
         return [1.0] + [(v - m) / s for v, m, s in zip(row, self.means, self.scales)]
 
+    def _outputs(self, row: FeatureRow) -> list[float]:
+        """Return the model's output per direction for one row, a missing input taking the fill."""
+        values = [f if v is None else v for v, f in zip(row.inputs(self.names), self.fills)]
+        x = self.design(values)
+        return [
+            sum(x[i] * self.coefficients[i][c] for i in range(len(x)))
+            for c in range(len(DIRECTIONS))
+        ]
+
     def predict(self, row: FeatureRow) -> str:
         """Return the direction for one row, a missing input taking the training median."""
         if self.majority is not None:
             return self.majority
-        values = [f if v is None else v for v, f in zip(row.inputs(self.names), self.fills)]
-        x = self.design(values)
-        outputs = [
-            sum(x[i] * self.coefficients[i][c] for i in range(len(x)))
-            for c in range(len(DIRECTIONS))
-        ]
+        outputs = self._outputs(row)
         # max keeps the first of equal outputs, as the study's argmax does.
         return DIRECTIONS[max(range(len(DIRECTIONS)), key=lambda c: outputs[c])]
+
+    def probabilities(self, row: FeatureRow) -> dict[str, float]:
+        """Return the logistic model's probability per direction for one row.
+
+        Only the logistic model has probabilities; a ridge or majority model
+        raises ``ClassifyError``.
+        """
+        if self.kind != "logistic" or self.majority is not None:
+            raise ClassifyError(f"a {self.kind} model has no probabilities; fit the logistic estimator")
+        return dict(zip(DIRECTIONS, _softmax(self._outputs(row))))
+
+
+def most_likely(distribution: Mapping[str, float]) -> str:
+    """Return the direction with the largest probability, ties to the first of LEFT, MIDDLE, RIGHT."""
+    _check_distribution("the distribution", distribution)
+    return max(DIRECTIONS, key=lambda d: distribution[d])
 
 
 def score(truth: Sequence[str], predicted: Sequence[str]) -> Scores:
@@ -329,6 +472,37 @@ def score(truth: Sequence[str], predicted: Sequence[str]) -> Scores:
     )
 
 
+def _softmax(outputs: Sequence[float]) -> list[float]:
+    """Return the softmax of the outputs, shifted by their maximum so no exponential overflows."""
+    top = max(outputs)
+    exps = [math.exp(o - top) for o in outputs]
+    total = sum(exps)
+    return [e / total for e in exps]
+
+
+def _check_distribution(what: str, distribution: Mapping[str, float]) -> None:
+    """Refuse a distribution not over exactly the three directions, or with a negative or non-finite value."""
+    if set(distribution) != set(DIRECTIONS):
+        raise ClassifyError(f"{what} must hold exactly {', '.join(DIRECTIONS)}, got {sorted(distribution)}")
+    bad = [d for d in DIRECTIONS if not math.isfinite(distribution[d]) or distribution[d] < 0]
+    if bad:
+        raise ClassifyError(f"{what} has a negative or non-finite value for {', '.join(bad)}")
+
+
+def _read_number(config: ConfigLike, key: str, minimum: float, inclusive: bool) -> float:
+    """Read a finite number above (or at, when inclusive) a minimum; raise ``ClassifyError`` naming the key."""
+    try:
+        value = config.get(key)
+    except Exception as error:
+        raise ClassifyError(f"{key} is not available: {error}") from error
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ClassifyError(f"{key} must be a number, got {value!r}")
+    if not math.isfinite(value) or value < minimum or (not inclusive and value == minimum):
+        bound = "of at least" if inclusive else "above"
+        raise ClassifyError(f"{key} must be a finite number {bound} {minimum:g}, got {value!r}")
+    return float(value)
+
+
 def _median(values: Sequence[float]) -> float:
     """Return the median, 0.0 for no values (the study's fill for an empty column)."""
     if not values:
@@ -348,7 +522,7 @@ def _solve(matrix: list[list[float]], right: list[list[float]]) -> list[list[flo
     for column in range(size):
         pivot = max(range(column, size), key=lambda r: abs(rows[r][column]))
         if rows[pivot][column] == 0:
-            raise ClassifyError("the ridge system is singular; no penalty and a constant input")
+            raise ClassifyError("the linear system is singular; no penalty and a constant input")
         rows[column], rows[pivot] = rows[pivot], rows[column]
         for r in range(size):
             if r != column:
