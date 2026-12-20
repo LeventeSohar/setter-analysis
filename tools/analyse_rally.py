@@ -186,6 +186,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "setterPosition": {
                 "netDistance": summary.get("net_distance"),
                 "lateralPosition": summary.get("lateral_position"),
+                "window": summary.get("position_window"),
             },
         }
         if reason is None:

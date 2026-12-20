@@ -59,7 +59,9 @@ from src.setcontact.detector import (
     CONFIG_KEY_MAX_BELOW,
     CONFIG_KEY_MAX_OFFSET,
     CONFIG_KEY_MAX_REACH,
+    CONFIG_KEY_MAX_NAMED,
     CONFIG_KEY_MAX_SHORT_OF_NET,
+    CONFIG_KEY_MIN_NAMED,
     CONFIG_KEY_MIN_REVERSAL,
     CONFIG_KEY_REVERSAL_WINDOW,
     Reversal,
@@ -87,6 +89,8 @@ MAX_REACH = 0.5
 MAX_ABOVE = 0.25
 MAX_BELOW = 0.5
 MAX_SHORT = 2.0
+MIN_NAMED = 2.0
+MAX_NAMED = 2.75
 
 SETTINGS = {
     CONFIG_KEY_MIN_REVERSAL: MIN_REVERSAL,
@@ -96,6 +100,8 @@ SETTINGS = {
     CONFIG_KEY_MAX_BELOW: MAX_BELOW,
     CONFIG_KEY_MAX_OFFSET: MAX_OFFSET,
     CONFIG_KEY_MAX_SHORT_OF_NET: MAX_SHORT,
+    CONFIG_KEY_MIN_NAMED: MIN_NAMED,
+    CONFIG_KEY_MAX_NAMED: MAX_NAMED,
 }
 KEYS = tuple(SETTINGS)
 
@@ -321,7 +327,31 @@ def test_a_value_that_is_zero_or_negative_is_refused_by_name(key: str, bad: floa
 
 @pytest.mark.parametrize("key", KEYS)
 def test_an_integer_value_is_a_number(key: str) -> None:
-    SetContactDetector(StubConfig({**SETTINGS, key: 1}))
+    """1 for every key but where the naming window's order needs more (its max must exceed its min)."""
+    SetContactDetector(StubConfig({**SETTINGS, key: max(1, math.ceil(SETTINGS[key]))}))
+
+
+@pytest.mark.parametrize(
+    "low, high", [(MIN_NAMED, MIN_NAMED), (MAX_NAMED, MIN_NAMED)], ids=["equal", "reversed"]
+)
+def test_a_naming_window_whose_min_is_not_below_its_max_is_refused_naming_both(
+    low: float, high: float
+) -> None:
+    with pytest.raises(
+        SetContactError,
+        match=rf"^{re.escape(CONFIG_KEY_MIN_NAMED)} \({low:g}\) must be below "
+        rf"{re.escape(CONFIG_KEY_MAX_NAMED)} \({high:g}\)$",
+    ):
+        SetContactDetector(
+            StubConfig({**SETTINGS, CONFIG_KEY_MIN_NAMED: low, CONFIG_KEY_MAX_NAMED: high})
+        )
+
+
+def test_a_naming_window_a_fraction_wide_is_accepted() -> None:
+    """Strictly below is all the order asks; no minimum width is imposed."""
+    SetContactDetector(
+        StubConfig({**SETTINGS, CONFIG_KEY_MAX_NAMED: MIN_NAMED + 1.0 / 64})
+    )
 
 
 def test_a_config_that_raises_its_own_error_is_reported_with_it() -> None:
@@ -366,13 +396,24 @@ def test_a_serve_contact_outside_the_clip_reports_unresolved(stage: SetContactDe
     assert only_note(result) == f"serve contact frame {FRAMES + 5} is not in this clip"
 
 
-def test_no_setter_reports_unresolved(stage: SetContactDetector) -> None:
+def test_no_setter_and_a_teammate_at_the_ball_before_the_naming_window_is_unresolved(
+    stage: SetContactDetector,
+) -> None:
+    """FR-10 named nobody, and the only reversal (at ``SET``, before the window) is given to nobody.
+
+    Track 11 is an outside hitter here, so the ball at ``HANDS`` is at a
+    teammate's hands, near the net, too early after the serve to name him.
+    """
+    assert after_serve(SET) < MIN_NAMED
     players = [Player(track_id=SETTER, team=NEAR, role=PlayerRole.OUTSIDE)]
     result = stage.detect(clip(dip(SET, HANDS), players=players))
     assert result.is_resolved is False
     assert result.setter_touched is None
+    assert result.set_contact is None
     assert result.setter_track is None
-    assert only_note(result).startswith("0 analysed-side tracks are marked SETTER")
+    assert result.named_by_ball is False
+    assert (result.other_frame, result.other_track) == (SET, SETTER)
+    assert "FR-10 named no setter, so the set is given to nobody" in only_note(result)
 
 
 def test_two_setters_report_unresolved(stage: SetContactDetector) -> None:
@@ -386,15 +427,26 @@ def test_two_setters_report_unresolved(stage: SetContactDetector) -> None:
 
 
 def test_a_setter_on_the_other_team_is_not_the_setter(stage: SetContactDetector) -> None:
-    """The far team's SETTER is ignored: alone it leaves no setter."""
+    """The far team's SETTER is ignored: alone it leaves no setter, and the ball never names it.
+
+    The ball turns at the far SETTER's hands, by the net, inside the naming
+    window, so counting him as the setter or as an analysed player would
+    resolve the clip; the near outside hitter is seen, away from the ball.
+    """
     players = [
         Player(track_id=SETTER, team=NEAR, role=PlayerRole.OUTSIDE),
         Player(track_id=OPPONENT, team=FAR, role=PlayerRole.SETTER),
     ]
-    observations = everywhere() + everywhere(track=OPPONENT)
-    result = stage.detect(clip(dip(SET, HANDS), observations=observations, players=players))
+    observations = everywhere() + everywhere(OPPONENT, OTHER_BOX, short_of_net(NEAR_NET, side=FAR))
+    result = stage.detect(
+        clip(dip(INSIDE, OTHER_HANDS), observations=observations, players=players)
+    )
     assert result.is_resolved is False
-    assert only_note(result).startswith("0 analysed-side tracks are marked SETTER")
+    assert result.setter_touched is None
+    assert result.setter_track is None
+    assert result.other_track is None
+    assert result.named_by_ball is False
+    assert only_note(result).startswith(NOBODY_AT_THE_BALL)
 
 
 def test_a_setter_on_the_other_team_does_not_make_two(stage: SetContactDetector) -> None:
@@ -407,12 +459,17 @@ def test_a_setter_on_the_other_team_does_not_make_two(stage: SetContactDetector)
 
 
 def test_a_setter_with_no_team_is_not_the_analysed_setter(stage: SetContactDetector) -> None:
+    """A team-less SETTER at the ball, by the net, inside the window, is neither setter nor named."""
     players = [
         Player(track_id=SETTER, team=None, role=PlayerRole.SETTER),
     ]
-    result = stage.detect(clip(dip(SET, HANDS), players=players))
+    result = stage.detect(clip(dip(INSIDE, HANDS), players=players))
     assert result.is_resolved is False
-    assert only_note(result).startswith("0 analysed-side tracks")
+    assert result.setter_touched is None
+    assert result.setter_track is None
+    assert result.other_track is None
+    assert result.named_by_ball is False
+    assert only_note(result).startswith(NOBODY_AT_THE_BALL)
 
 
 def test_the_analysed_team_decides_whose_setter_counts(stage: SetContactDetector) -> None:
@@ -1012,6 +1069,7 @@ def test_the_summary_uses_the_schema_s_camel_case(stage: SetContactDetector) -> 
         "setterTrack": SETTER,
         "otherFrame": None,
         "otherTrack": None,
+        "namedByBall": False,
         "reversals": [
             {
                 "frame": SET,
@@ -1242,12 +1300,21 @@ def other_players(*extra: Player) -> list[Player]:
 
 
 def other_note(frame: int, track: int, short: float) -> str:
-    """The note's fixed opening, stated here rather than read off the source."""
+    """The note's fixed opening outside the naming window, stated here rather than read off the source."""
+    after = (frame - SERVE) / FPS
     return (
         f"the ball turns at frame {frame} at the hands of track {track}, "
-        f"{short:.2f} m short of the net, and never at the setter's (track {SETTER}): "
+        f"{short:.2f} m short of the net, {after:.2f} s after serve contact "
+        f"(outside the {MIN_NAMED:g}-{MAX_NAMED:g} s in which the ball names the setter), "
+        f"and never at the setter's (track {SETTER}): "
         f"another player set, or the setter is misnamed; reversals "
     )
+
+
+def test_the_doubt_scenarios_in_this_section_sit_before_the_naming_window() -> None:
+    """Every test here puts the other player's reversal at ``SET`` or ``PASS``, so it stays a doubt."""
+    assert (SET - SERVE) / FPS < MIN_NAMED
+    assert (PASS - SERVE) / FPS < MIN_NAMED
 
 
 def test_a_reversal_at_a_teammate_s_hands_near_the_net_is_unresolved(
@@ -1628,8 +1695,12 @@ MEASURED_UNSEEN_OTHER_SET_SHORT = 7.2
 def test_the_shipped_limit_sees_the_farthest_measured_set_and_not_rally_0184(
     shipped_stage: SetContactDetector, short: float, counted: bool
 ) -> None:
+    """At ``PASS``, before the shipped naming window, so a counted reversal stays a doubt."""
+    from src.config.loader import load_config
+
+    assert (PASS - SERVE) / FPS < load_config(SHIPPED_CONFIG).get(CONFIG_KEY_MIN_NAMED)
     observations = everywhere() + everywhere(TEAMMATE, OTHER_BOX, short_of_net(short))
-    result = shipped_stage.detect(clip(dip(SET, OTHER_HANDS), observations=observations))
+    result = shipped_stage.detect(clip(dip(PASS, OTHER_HANDS), observations=observations))
     assert (result.other_track == TEAMMATE) is counted
     assert result.is_resolved is not counted
 
@@ -1649,6 +1720,783 @@ def test_the_cli_exits_two_and_names_the_other_player(
     restored = read_dataset(written)
     assert restored.set_contact is None
     assert restored.setter_touched is None
+
+
+# =============================================================================
+# 8. The ball names the setter, in a window after the serve
+# =============================================================================
+
+# Times are measured from serve contact. At 32 fps with the window at 2 s and
+# 2.75 s, the frames exactly on its bounds are whole frames, so the inclusive-bound
+# tests test the comparison, not the rounding.
+
+NAMED_FIRST = SERVE + int(MIN_NAMED * FPS)
+"""The frame exactly ``MIN_NAMED`` seconds after serve contact."""
+NAMED_LAST = SERVE + int(MAX_NAMED * FPS)
+"""The frame exactly ``MAX_NAMED`` seconds after serve contact."""
+INSIDE = (NAMED_FIRST + NAMED_LAST) // 2
+
+
+def after_serve(frame: int, serve: int = SERVE) -> float:
+    return (frame - serve) / FPS
+
+
+def named_note(frame: int, track: int, short: float) -> str:
+    """The named result's note up to its reversal list, stated here rather than read off the source."""
+    return (
+        f"the ball turns at frame {frame} at the hands of track {track}, "
+        f"{short:.2f} m short of the net, {after_serve(frame):.2f} s after serve contact, "
+        f"and never at FR-10's setter's (track {SETTER}): the ball names "
+        f"track {track} the setter; reversals "
+    )
+
+
+def teammate_at_net() -> list[PlayerObservation]:
+    return everywhere() + everywhere(TEAMMATE, OTHER_BOX, short_of_net(NEAR_NET))
+
+
+def test_the_window_bounds_are_whole_frames_after_serve_contact() -> None:
+    assert after_serve(NAMED_FIRST) == MIN_NAMED
+    assert after_serve(NAMED_LAST) == MAX_NAMED
+    assert NAMED_LAST + 1 + WINDOW_FRAMES < FRAMES
+
+
+def test_another_player_at_the_ball_inside_the_window_is_named_the_setter(
+    stage: SetContactDetector,
+) -> None:
+    result = stage.detect(clip(dip(INSIDE, OTHER_HANDS), observations=teammate_at_net()))
+    assert result.is_resolved is True
+    assert result.set_contact == INSIDE
+    assert result.setter_touched is True
+    assert result.setter_track == TEAMMATE
+    assert result.other_frame == INSIDE
+    assert result.other_track == TEAMMATE
+    assert result.named_by_ball is True
+    assert reversal_frames(result) == [INSIDE]
+
+
+def test_the_named_note_says_who_where_when_and_whom_it_overrules(
+    stage: SetContactDetector,
+) -> None:
+    result = stage.detect(
+        clip(paths(dip(PASS, FAR_AWAY), dip(INSIDE, OTHER_HANDS)), observations=teammate_at_net())
+    )
+    note = only_note(result)
+    assert note.startswith(named_note(INSIDE, TEAMMATE, NEAR_NET))
+    assert f"frame {PASS} (fall" in note
+    assert f"frame {INSIDE} (fall" in note
+
+
+@pytest.mark.parametrize(
+    "frame", [NAMED_FIRST, NAMED_LAST], ids=["exactly-min", "exactly-max"]
+)
+def test_the_window_includes_both_of_its_bounds(stage: SetContactDetector, frame: int) -> None:
+    result = stage.detect(clip(dip(frame, OTHER_HANDS), observations=teammate_at_net()))
+    assert result.named_by_ball is True
+    assert result.set_contact == frame
+    assert result.setter_track == TEAMMATE
+
+
+@pytest.mark.parametrize(
+    "frame", [NAMED_FIRST - 1, NAMED_LAST + 1], ids=["frame-before-min", "frame-after-max"]
+)
+def test_a_frame_outside_either_bound_stays_unresolved(stage: SetContactDetector, frame: int) -> None:
+    result = stage.detect(clip(dip(frame, OTHER_HANDS), observations=teammate_at_net()))
+    assert result.is_resolved is False
+    assert result.named_by_ball is False
+    assert result.set_contact is None
+    assert result.setter_touched is None
+    assert result.setter_track == SETTER
+    assert result.other_frame == frame
+    assert result.other_track == TEAMMATE
+    assert only_note(result).startswith(other_note(frame, TEAMMATE, NEAR_NET))
+
+
+def test_the_outside_note_states_the_seconds_after_serve_and_the_window(
+    stage: SetContactDetector,
+) -> None:
+    frame = NAMED_LAST + 1
+    note = only_note(stage.detect(clip(dip(frame, OTHER_HANDS), observations=teammate_at_net())))
+    assert f"{after_serve(frame):.2f} s after serve contact" in note
+    assert f"outside the {MIN_NAMED:g}-{MAX_NAMED:g} s in which the ball names the setter" in note
+    assert "the ball names track" not in note
+
+
+def test_the_window_is_measured_from_serve_contact_not_the_clip_s_start(
+    stage: SetContactDetector,
+) -> None:
+    """The same reversal is named after one serve and not after a serve a frame later."""
+    ball = dip(NAMED_FIRST, OTHER_HANDS)
+    on_time = stage.detect(clip(ball, observations=teammate_at_net()))
+    late_serve = stage.detect(clip(ball, observations=teammate_at_net(), serve_contact=SERVE + 1))
+    assert on_time.named_by_ball is True
+    assert late_serve.named_by_ball is False
+    assert late_serve.is_resolved is False
+    assert f"{after_serve(NAMED_FIRST, SERVE + 1):.2f} s after serve contact" in only_note(late_serve)
+
+
+@pytest.mark.parametrize(
+    "set_frame", [INSIDE, NAMED_LAST + 4], ids=["set-inside-window", "set-after-window"]
+)
+def test_the_setter_s_own_set_wins_over_another_player_inside_the_window(
+    stage: SetContactDetector, set_frame: int
+) -> None:
+    """The other player's reversal is earlier and in the window; the setter's later set still wins."""
+    result = stage.detect(
+        clip(paths(dip(NAMED_FIRST, OTHER_HANDS), dip(set_frame, HANDS)), observations=teammate_at_net())
+    )
+    assert reversal_frames(result) == [NAMED_FIRST, set_frame]
+    assert result.is_resolved is True
+    assert result.set_contact == set_frame
+    assert result.setter_track == SETTER
+    assert result.named_by_ball is False
+    assert result.other_frame is None
+    assert result.other_track is None
+    assert only_note(result).startswith(
+        f"the ball turns at the setter's hands (track {SETTER}) at frame {set_frame}"
+    )
+
+
+def test_only_the_first_reversal_at_another_player_s_hands_decides(
+    stage: SetContactDetector,
+) -> None:
+    """A doubt before the window is not passed over for a later reversal inside it."""
+    players = other_players(Player(track_id=TEAMMATE_2, team=NEAR, role=PlayerRole.OUTSIDE))
+    second_box = Rect(x=BOX_LEFT - 10 * BOX_WIDTH, y=BOX_TOP, width=BOX_WIDTH, height=BOX_HEIGHT)
+    observations = teammate_at_net() + everywhere(TEAMMATE_2, second_box, short_of_net(NEAR_NET))
+    ball = paths(dip(PASS, OTHER_HANDS), dip(INSIDE, at(0.0, 0.0, second_box)))
+    result = stage.detect(clip(ball, observations=observations, players=players))
+    assert result.is_resolved is False
+    assert result.named_by_ball is False
+    assert result.other_frame == PASS
+    assert result.other_track == TEAMMATE
+
+
+def test_a_deep_teammate_inside_the_window_is_not_named(stage: SetContactDetector) -> None:
+    observations = everywhere() + everywhere(TEAMMATE, OTHER_BOX, short_of_net(2 * MAX_SHORT))
+    result = stage.detect(clip(dip(INSIDE, OTHER_HANDS), observations=observations))
+    assert result.is_resolved is True
+    assert result.setter_touched is False
+    assert result.setter_track == SETTER
+    assert result.named_by_ball is False
+
+
+def test_the_libero_at_the_ball_inside_the_window_is_never_named(
+    stage: SetContactDetector,
+) -> None:
+    players = other_players(Player(track_id=LIBERO, team=NEAR, role=PlayerRole.LIBERO))
+    observations = everywhere() + everywhere(LIBERO, OTHER_BOX, short_of_net(NEAR_NET))
+    result = stage.detect(clip(dip(INSIDE, OTHER_HANDS), observations=observations, players=players))
+    assert result.named_by_ball is False
+    assert result.setter_track == SETTER
+    assert result.setter_touched is False
+    assert result.other_track is None
+
+
+def test_the_far_team_at_the_ball_inside_the_window_is_never_named(
+    stage: SetContactDetector,
+) -> None:
+    observations = everywhere() + everywhere(OPPONENT, OTHER_BOX, short_of_net(NEAR_NET, side=FAR))
+    result = stage.detect(clip(dip(INSIDE, OTHER_HANDS), observations=observations))
+    assert result.named_by_ball is False
+    assert result.setter_track == SETTER
+    assert result.setter_touched is False
+
+
+def test_a_teammate_is_named_where_the_setter_was_not_seen(stage: SetContactDetector) -> None:
+    """The named answer, like the doubt, comes before "his touch cannot be ruled out"."""
+    setter_seen = [box_at(f) for f in range(FRAMES) if abs(f - INSIDE) > OFFSET_FRAMES]
+    observations = setter_seen + everywhere(TEAMMATE, OTHER_BOX, short_of_net(NEAR_NET))
+    result = stage.detect(clip(dip(INSIDE, OTHER_HANDS), observations=observations))
+    assert result.reversals[0].setter_seen is False
+    assert result.named_by_ball is True
+    assert result.setter_track == TEAMMATE
+    assert "cannot be ruled out" not in only_note(result)
+
+
+def test_every_answer_but_the_named_one_says_the_ball_named_nobody(
+    stage: SetContactDetector,
+) -> None:
+    results = [
+        stage.detect(clip(dip(SET, HANDS))),
+        stage.detect(clip(dip(SET, FAR_AWAY))),
+        stage.detect(clip(dip(SET, HANDS), serve_contact=None)),
+        stage.detect(clip(dip(SET, OTHER_HANDS), observations=teammate_at_net())),
+    ]
+    assert [r.named_by_ball for r in results] == [False] * len(results)
+
+
+def test_the_summary_names_the_teammate_as_the_setter(stage: SetContactDetector) -> None:
+    summary = describe(stage.detect(clip(dip(INSIDE, OTHER_HANDS), observations=teammate_at_net())))
+    assert summary["isResolved"] is True
+    assert summary["setContact"] == INSIDE
+    assert summary["setterTouched"] is True
+    assert summary["setterTrack"] == TEAMMATE
+    assert summary["otherFrame"] == INSIDE
+    assert summary["otherTrack"] == TEAMMATE
+    assert summary["namedByBall"] is True
+
+
+def test_the_summary_says_the_ball_named_nobody_for_the_setter_s_own_set(
+    stage: SetContactDetector,
+) -> None:
+    assert describe(stage.detect(clip(dip(SET, HANDS))))["namedByBall"] is False
+
+
+# -- apply_set_contact moves the role ------------------------------------------
+
+
+def named_players() -> list[Player]:
+    return default_players() + [
+        Player(track_id=LIBERO, team=NEAR, slot=1, role=PlayerRole.LIBERO),
+        Player(track_id=OPPONENT + 1, team=FAR, role=PlayerRole.SETTER),
+    ]
+
+
+def roles(dataset: Dataset) -> dict[int, Optional[PlayerRole]]:
+    return {player.track_id: player.role for player in dataset.players}
+
+
+def test_applying_a_named_setter_moves_the_setter_role_to_him(stage: SetContactDetector) -> None:
+    dataset = clip(dip(INSIDE, OTHER_HANDS), observations=teammate_at_net(), players=named_players())
+    applied = apply_set_contact(dataset, stage.detect(dataset))
+    assert roles(applied) == {
+        SETTER: PlayerRole.UNKNOWN,
+        TEAMMATE: PlayerRole.SETTER,
+        OPPONENT: None,
+        LIBERO: PlayerRole.LIBERO,
+        OPPONENT + 1: PlayerRole.SETTER,
+    }
+    assert applied.set_contact == INSIDE
+    assert applied.setter_touched is True
+
+
+def test_applying_a_named_setter_keeps_every_other_field_of_the_players(
+    stage: SetContactDetector,
+) -> None:
+    dataset = clip(dip(INSIDE, OTHER_HANDS), observations=teammate_at_net(), players=named_players())
+    applied = apply_set_contact(dataset, stage.detect(dataset))
+    assert [dataclasses.replace(p, role=None) for p in applied.players] == [
+        dataclasses.replace(p, role=None) for p in dataset.players
+    ]
+    assert dataset.players == named_players(), "the input dataset is not changed"
+
+
+def test_the_named_setter_is_read_back_as_the_only_analysed_setter(
+    stage: SetContactDetector,
+) -> None:
+    """A second run on the applied dataset finds the named track as FR-10's setter."""
+    dataset = clip(dip(INSIDE, OTHER_HANDS), observations=teammate_at_net(), players=named_players())
+    again = stage.detect(apply_set_contact(dataset, stage.detect(dataset)))
+    assert again.setter_track == TEAMMATE
+    assert again.set_contact == INSIDE
+    assert again.named_by_ball is False
+
+
+@pytest.mark.parametrize(
+    "ball, observations",
+    [
+        (dip(SET, HANDS), None),
+        (dip(SET, FAR_AWAY), None),
+        (dip(NAMED_LAST + 1, OTHER_HANDS), "teammate"),
+    ],
+    ids=["set", "no-contact", "doubt-outside-window"],
+)
+def test_applying_any_result_the_ball_did_not_name_leaves_the_roles(
+    stage: SetContactDetector, ball: dict[int, Point], observations: Optional[str]
+) -> None:
+    dataset = clip(
+        ball,
+        observations=teammate_at_net() if observations else None,
+        players=named_players(),
+    )
+    applied = apply_set_contact(dataset, stage.detect(dataset))
+    assert applied.players == dataset.players
+
+
+def test_applying_a_result_not_named_by_the_ball_ignores_its_setter_track() -> None:
+    """Only ``named_by_ball`` moves the role, whatever track the result carries."""
+    dataset = clip({}, players=named_players())
+    result = SetContactResult(
+        is_resolved=True, notes=("x",), set_contact=SET, setter_touched=True, setter_track=TEAMMATE
+    )
+    assert apply_set_contact(dataset, result).players == dataset.players
+
+
+def test_applying_a_named_result_with_no_track_leaves_the_roles() -> None:
+    dataset = clip({}, players=named_players())
+    result = SetContactResult(is_resolved=True, notes=("x",), named_by_ball=True)
+    assert apply_set_contact(dataset, result).players == dataset.players
+
+
+@pytest.mark.parametrize(
+    "track", [LIBERO, OPPONENT, OPPONENT + 1, 99], ids=["libero", "far-side", "far-setter", "absent"]
+)
+def test_applying_a_named_result_for_a_track_that_cannot_set_leaves_the_roles(track: int) -> None:
+    """Only an analysed-side player who is not the libero takes the role; otherwise nothing moves."""
+    dataset = clip({}, players=named_players())
+    assert all(p.track_id != 99 for p in dataset.players)
+    result = SetContactResult(
+        is_resolved=True, notes=("x",), set_contact=INSIDE, setter_touched=True,
+        setter_track=track, named_by_ball=True,
+    )
+    applied = apply_set_contact(dataset, result)
+    assert applied.players == dataset.players
+    assert applied.set_contact == INSIDE
+    assert applied.setter_touched is True
+
+
+def test_applying_a_named_result_with_no_analysed_team_leaves_the_roles() -> None:
+    dataset = clip({}, players=named_players(), analysed=None)
+    result = SetContactResult(
+        is_resolved=True, notes=("x",), set_contact=INSIDE, setter_touched=True,
+        setter_track=TEAMMATE, named_by_ball=True,
+    )
+    assert apply_set_contact(dataset, result).players == dataset.players
+
+
+def test_a_hand_built_named_result_for_a_teammate_moves_the_role() -> None:
+    """The guard's positive side, without the detector: an analysed-side non-libero is named."""
+    dataset = clip({}, players=named_players())
+    result = SetContactResult(
+        is_resolved=True, notes=("x",), set_contact=INSIDE, setter_touched=True,
+        setter_track=TEAMMATE, named_by_ball=True,
+    )
+    assert roles(apply_set_contact(dataset, result))[TEAMMATE] is PlayerRole.SETTER
+
+
+def test_applying_a_named_setter_on_the_far_side_leaves_the_near_setter(
+    stage: SetContactDetector,
+) -> None:
+    """With the far team analysed, the near team's SETTER is the other side's and stays."""
+    players = [
+        Player(track_id=SETTER, team=NEAR, role=PlayerRole.SETTER),
+        Player(track_id=OPPONENT, team=FAR, role=PlayerRole.SETTER),
+        Player(track_id=OPPONENT + 1, team=FAR, role=PlayerRole.OUTSIDE),
+    ]
+    observations = everywhere(OPPONENT) + everywhere(
+        OPPONENT + 1, OTHER_BOX, short_of_net(NEAR_NET, side=FAR)
+    )
+    dataset = clip(
+        dip(INSIDE, OTHER_HANDS), observations=observations, players=players, analysed=FAR
+    )
+    result = stage.detect(dataset)
+    assert result.setter_track == OPPONENT + 1
+    assert roles(apply_set_contact(dataset, result)) == {
+        SETTER: PlayerRole.SETTER,
+        OPPONENT: PlayerRole.UNKNOWN,
+        OPPONENT + 1: PlayerRole.SETTER,
+    }
+
+
+def test_the_cli_exits_zero_and_writes_the_named_setter(
+    tmp_path: Path, config_file: Path, capsys
+) -> None:
+    dataset = clip(dip(INSIDE, OTHER_HANDS), observations=teammate_at_net())
+    source = write_dataset(dataset, tmp_path / "in.json")
+    written = tmp_path / "set.json"
+    assert main([str(source), "--config", str(config_file), "--write", str(written)]) == EXIT_RESOLVED
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["setterTrack"] == TEAMMATE
+    restored = read_dataset(written)
+    assert restored.set_contact == INSIDE
+    assert restored.setter_touched is True
+    assert roles(restored)[TEAMMATE] is PlayerRole.SETTER
+    assert roles(restored)[SETTER] is PlayerRole.UNKNOWN
+
+
+# -- The measured times, against the shipped config ---------------------------
+
+# From the module docstring, measured on the training matches: the 16 reversals
+# at another player's hands at the reviewed set lie 2.13-2.90 s after the serve;
+# the cases the window must not name lie at 0.60 and 1.00 s (passes on clips
+# with no setter contact), 3.10, 7.93 and 9.80 s (later touches in labelled
+# rallies) and 8.60 s (a late touch).
+MEASURED_NAMED_SECONDS = (2.13, 2.90)
+MEASURED_NOT_NAMED_SECONDS = (0.60, 1.00, 3.10, 7.93, 8.60, 9.80)
+
+
+def shipped_case(seconds: float) -> tuple[int, Dataset]:
+    frame = SERVE + round(seconds * FPS)
+    assert abs(after_serve(frame) - seconds) <= 0.5 / FPS
+    frames = frame + 2 * WINDOW_FRAMES
+    observations = [
+        box_at(f, track, box, position)
+        for f in range(frames)
+        for track, box, position in (
+            (SETTER, BOX, SETTER_POSITION),
+            (TEAMMATE, OTHER_BOX, short_of_net(NEAR_NET)),
+        )
+    ]
+    return frame, clip(dip(frame, OTHER_HANDS), observations=observations, frames=frames)
+
+
+@pytest.mark.parametrize("seconds", MEASURED_NAMED_SECONDS)
+def test_the_shipped_window_names_every_measured_set(
+    shipped_stage: SetContactDetector, seconds: float
+) -> None:
+    frame, dataset = shipped_case(seconds)
+    result = shipped_stage.detect(dataset)
+    assert result.named_by_ball is True
+    assert result.set_contact == frame
+    assert result.setter_track == TEAMMATE
+
+
+@pytest.mark.parametrize("seconds", MEASURED_NOT_NAMED_SECONDS)
+def test_the_shipped_window_names_no_measured_pass_or_later_touch(
+    shipped_stage: SetContactDetector, seconds: float
+) -> None:
+    frame, dataset = shipped_case(seconds)
+    result = shipped_stage.detect(dataset)
+    assert result.named_by_ball is False
+    assert result.is_resolved is False
+    assert result.other_frame == frame
+    assert result.setter_track == SETTER
+
+
+# =============================================================================
+# 9. FR-10 named nobody: only the ball can name the setter
+# =============================================================================
+
+# No analysed-side track is SETTER. ``TEAMMATE`` stands in ``OTHER_BOX`` near
+# the net and track 11 is an outside hitter in ``BOX``; both are seen in every
+# frame, so the old "seen at every reversal" path would answer "no setter
+# contact" if it were reached.
+
+NOBODY_AT_THE_BALL = (
+    "FR-10 named no setter, and the ball turns at no other analysed "
+    "player's hands near the net: reversals "
+)
+"""The note when nobody is named and no analysed player is at the ball, stated here."""
+
+
+def leaderless(*extra: Player) -> list[Player]:
+    """The analysed side with nobody marked SETTER, the far side as usual."""
+    return [
+        Player(track_id=SETTER, team=NEAR, slot=2, role=PlayerRole.OUTSIDE),
+        Player(track_id=TEAMMATE, team=NEAR, slot=4, role=PlayerRole.OUTSIDE),
+        Player(track_id=OPPONENT, team=FAR, role=None),
+        *extra,
+    ]
+
+
+def leaderless_clip(ball: dict[int, Point], **kwargs) -> Dataset:
+    kwargs.setdefault("observations", teammate_at_net())
+    kwargs.setdefault("players", leaderless())
+    return clip(ball, **kwargs)
+
+
+def leaderless_named_note(frame: int, track: int, short: float) -> str:
+    return (
+        f"the ball turns at frame {frame} at the hands of track {track}, "
+        f"{short:.2f} m short of the net, {after_serve(frame):.2f} s after serve contact, "
+        f"and FR-10 named no setter: the ball names track {track} the setter; reversals "
+    )
+
+
+def leaderless_outside_note(frame: int, track: int, short: float) -> str:
+    return (
+        f"the ball turns at frame {frame} at the hands of track {track}, "
+        f"{short:.2f} m short of the net, {after_serve(frame):.2f} s after serve contact "
+        f"(outside the {MIN_NAMED:g}-{MAX_NAMED:g} s in which the ball names the setter), "
+        f"and FR-10 named no setter, so the set is given to nobody; reversals "
+    )
+
+
+def test_with_no_setter_a_teammate_at_the_ball_inside_the_window_is_named(
+    stage: SetContactDetector,
+) -> None:
+    result = stage.detect(leaderless_clip(dip(INSIDE, OTHER_HANDS)))
+    assert result.is_resolved is True
+    assert result.set_contact == INSIDE
+    assert result.setter_touched is True
+    assert result.setter_track == TEAMMATE
+    assert (result.other_frame, result.other_track) == (INSIDE, TEAMMATE)
+    assert result.named_by_ball is True
+    assert reversal_frames(result) == [INSIDE]
+
+
+def test_with_no_setter_the_named_note_says_fr10_named_nobody(stage: SetContactDetector) -> None:
+    result = stage.detect(leaderless_clip(paths(dip(PASS, FAR_AWAY), dip(INSIDE, OTHER_HANDS))))
+    note = only_note(result)
+    assert note.startswith(leaderless_named_note(INSIDE, TEAMMATE, NEAR_NET))
+    assert "never at FR-10's setter's" not in note
+    assert f"frame {PASS} (fall" in note
+    assert f"frame {INSIDE} (fall" in note
+
+
+@pytest.mark.parametrize(
+    "frame", [NAMED_FIRST, NAMED_LAST], ids=["exactly-min", "exactly-max"]
+)
+def test_with_no_setter_the_window_includes_both_bounds(
+    stage: SetContactDetector, frame: int
+) -> None:
+    result = stage.detect(leaderless_clip(dip(frame, OTHER_HANDS)))
+    assert result.named_by_ball is True
+    assert result.setter_track == TEAMMATE
+
+
+@pytest.mark.parametrize(
+    "frame", [NAMED_FIRST - 1, NAMED_LAST + 1], ids=["just-before", "just-after"]
+)
+def test_with_no_setter_a_teammate_outside_the_window_is_unresolved_and_named_nowhere(
+    stage: SetContactDetector, frame: int
+) -> None:
+    result = stage.detect(leaderless_clip(dip(frame, OTHER_HANDS)))
+    assert result.is_resolved is False
+    assert result.set_contact is None
+    assert result.setter_touched is None
+    assert result.setter_track is None
+    assert result.named_by_ball is False
+    assert (result.other_frame, result.other_track) == (frame, TEAMMATE)
+    assert only_note(result).startswith(leaderless_outside_note(frame, TEAMMATE, NEAR_NET))
+
+
+def test_with_no_setter_only_the_first_reversal_at_a_teammate_s_hands_decides(
+    stage: SetContactDetector,
+) -> None:
+    """A teammate before the window, then one inside it: the first decides, and it is too early."""
+    result = stage.detect(leaderless_clip(paths(dip(SET, OTHER_HANDS), dip(INSIDE, OTHER_HANDS))))
+    assert reversal_frames(result) == [SET, INSIDE]
+    assert result.is_resolved is False
+    assert result.other_frame == SET
+    assert result.named_by_ball is False
+
+
+def test_with_no_setter_a_reversal_at_nobody_s_hands_is_skipped_for_a_teammate_s(
+    stage: SetContactDetector,
+) -> None:
+    result = stage.detect(leaderless_clip(paths(dip(PASS, FAR_AWAY), dip(INSIDE, OTHER_HANDS))))
+    assert reversal_frames(result) == [PASS, INSIDE]
+    assert result.named_by_ball is True
+    assert result.set_contact == INSIDE
+
+
+def test_with_no_setter_and_nobody_at_the_ball_the_result_is_unresolved_never_no_contact(
+    stage: SetContactDetector,
+) -> None:
+    """Every analysed player is seen at every reversal and none is at the ball: nobody's touch is ruled out."""
+    result = stage.detect(leaderless_clip(dip(INSIDE, FAR_AWAY)))
+    assert reversal_frames(result) == [INSIDE]
+    assert result.is_resolved is False
+    assert result.setter_touched is None
+    assert result.set_contact is None
+    assert result.setter_track is None
+    assert result.other_track is None
+    assert result.named_by_ball is False
+    assert only_note(result).startswith(NOBODY_AT_THE_BALL)
+
+
+def test_with_no_setter_and_no_reversal_the_note_lists_none(stage: SetContactDetector) -> None:
+    flat = {f: Point(CENTRE_X, BOX_TOP) for f in range(SERVE + 1, FRAMES)}
+    result = stage.detect(leaderless_clip(flat))
+    assert result.reversals == ()
+    assert result.setter_touched is None
+    assert only_note(result) == NOBODY_AT_THE_BALL + "none"
+
+
+def test_with_no_setter_no_reversal_carries_a_setter_s_box(stage: SetContactDetector) -> None:
+    """There is no setter's box: even the named reversal is described as "setter not seen"."""
+    result = stage.detect(leaderless_clip(paths(dip(PASS, FAR_AWAY), dip(INSIDE, OTHER_HANDS))))
+    assert result.named_by_ball is True
+    assert [r.setter_seen for r in result.reversals] == [False, False]
+    assert only_note(result).count("setter not seen") == 2
+
+
+def test_with_no_setter_a_teammate_too_far_from_the_net_is_not_named(
+    stage: SetContactDetector,
+) -> None:
+    observations = everywhere() + everywhere(TEAMMATE, OTHER_BOX, short_of_net(2 * MAX_SHORT))
+    result = stage.detect(leaderless_clip(dip(INSIDE, OTHER_HANDS), observations=observations))
+    assert result.named_by_ball is False
+    assert result.setter_touched is None
+    assert only_note(result).startswith(NOBODY_AT_THE_BALL)
+
+
+def test_with_no_setter_the_libero_at_the_ball_is_never_named(stage: SetContactDetector) -> None:
+    players = leaderless(Player(track_id=LIBERO, team=NEAR, slot=1, role=PlayerRole.LIBERO))
+    observations = everywhere() + everywhere(LIBERO, OTHER_BOX, short_of_net(NEAR_NET))
+    result = stage.detect(
+        leaderless_clip(dip(INSIDE, OTHER_HANDS), observations=observations, players=players)
+    )
+    assert result.is_resolved is False
+    assert result.named_by_ball is False
+    assert result.setter_track is None
+    assert result.other_track is None
+    assert result.setter_touched is None
+    assert only_note(result).startswith(NOBODY_AT_THE_BALL)
+
+
+def test_with_no_setter_a_far_player_at_the_ball_is_never_named(stage: SetContactDetector) -> None:
+    observations = everywhere() + everywhere(OPPONENT, OTHER_BOX, short_of_net(NEAR_NET, side=FAR))
+    result = stage.detect(leaderless_clip(dip(INSIDE, OTHER_HANDS), observations=observations))
+    assert result.named_by_ball is False
+    assert result.other_track is None
+    assert only_note(result).startswith(NOBODY_AT_THE_BALL)
+
+
+def test_two_setters_are_refused_even_with_a_teammate_at_the_ball_inside_the_window(
+    stage: SetContactDetector,
+) -> None:
+    """Two SETTERs is still FR-10's contradiction: the ball does not get to settle it."""
+    players = default_players() + [Player(track_id=TEAMMATE_2, team=NEAR, role=PlayerRole.SETTER)]
+    result = stage.detect(clip(dip(INSIDE, OTHER_HANDS), observations=teammate_at_net(), players=players))
+    assert result.is_resolved is False
+    assert result.named_by_ball is False
+    assert result.setter_track is None
+    assert result.other_track is None
+    assert result.reversals == ()
+    assert only_note(result) == (
+        "2 analysed-side tracks are marked SETTER; FR-10 names exactly one when it resolves"
+    )
+
+
+def test_with_no_setter_and_no_ball_the_note_names_no_setter(stage: SetContactDetector) -> None:
+    result = stage.detect(leaderless_clip({}))
+    assert result.is_resolved is False
+    assert result.setter_track is None
+    assert only_note(result).startswith("no ball position after serve contact")
+
+
+UNTRACKED_BOX = Rect(x=BOX_LEFT - 10 * BOX_WIDTH, y=BOX_TOP, width=BOX_WIDTH, height=BOX_HEIGHT)
+UNTRACKED_HANDS = at(0.0, 0.0, UNTRACKED_BOX)
+
+
+def test_with_no_setter_an_untracked_box_at_the_ball_is_not_the_setter(
+    stage: SetContactDetector,
+) -> None:
+    """No SETTER is not "the setter is the track with no id": an untracked box at the ball is ignored.
+
+    Schema 0.3.0 allows ``trackId`` null. Looking up observations for a
+    setter of None would find exactly these, so the result must be the one
+    the clip gives without them.
+    """
+    untracked = [box_at(f, None, UNTRACKED_BOX, short_of_net(NEAR_NET)) for f in range(FRAMES)]
+    assert all(o.track_id is None for o in untracked)
+    ball = dip(INSIDE, UNTRACKED_HANDS)
+    with_it = stage.detect(leaderless_clip(ball, observations=teammate_at_net() + untracked))
+    without = stage.detect(leaderless_clip(ball))
+    assert [r.setter_seen for r in with_it.reversals] == [False]
+    assert "setter not seen" in only_note(with_it)
+    assert with_it == without
+    assert with_it.is_resolved is False
+    assert with_it.setter_touched is None
+    assert with_it.setter_track is None
+    assert only_note(with_it).startswith(NOBODY_AT_THE_BALL)
+
+# -- apply_set_contact with no SETTER before it --------------------------------
+
+
+def leaderless_with_libero_and_far_setter() -> list[Player]:
+    return leaderless(
+        Player(track_id=LIBERO, team=NEAR, slot=1, role=PlayerRole.LIBERO),
+        Player(track_id=OPPONENT + 1, team=FAR, role=PlayerRole.SETTER),
+    )
+
+
+def test_applying_a_named_setter_with_none_before_makes_him_the_only_change(
+    stage: SetContactDetector,
+) -> None:
+    players = leaderless_with_libero_and_far_setter()
+    dataset = leaderless_clip(dip(INSIDE, OTHER_HANDS), players=players)
+    applied = apply_set_contact(dataset, stage.detect(dataset))
+    assert roles(applied) == {
+        SETTER: PlayerRole.OUTSIDE,
+        TEAMMATE: PlayerRole.SETTER,
+        OPPONENT: None,
+        LIBERO: PlayerRole.LIBERO,
+        OPPONENT + 1: PlayerRole.SETTER,
+    }
+    assert applied.set_contact == INSIDE
+    assert applied.setter_touched is True
+    assert dataset.players == players, "the input dataset is not changed"
+
+
+def test_with_no_setter_the_named_track_is_read_back_as_fr10_s_setter(
+    stage: SetContactDetector,
+) -> None:
+    dataset = leaderless_clip(dip(INSIDE, OTHER_HANDS), players=leaderless_with_libero_and_far_setter())
+    again = stage.detect(apply_set_contact(dataset, stage.detect(dataset)))
+    assert again.setter_track == TEAMMATE
+    assert again.setter_touched is True
+    assert again.named_by_ball is False
+
+
+@pytest.mark.parametrize(
+    "ball", [dip(NAMED_LAST + 1, OTHER_HANDS), dip(INSIDE, FAR_AWAY)], ids=["outside", "nobody"]
+)
+def test_with_no_setter_an_unnamed_result_leaves_the_roles_and_clears_both_fields(
+    stage: SetContactDetector, ball: dict[int, Point]
+) -> None:
+    dataset = leaderless_clip(ball, players=leaderless_with_libero_and_far_setter())
+    dataset.set_contact = SET
+    dataset.setter_touched = False
+    applied = apply_set_contact(dataset, stage.detect(dataset))
+    assert applied.players == dataset.players
+    assert applied.set_contact is None
+    assert applied.setter_touched is None
+
+
+# -- The summary and the CLI ---------------------------------------------------
+
+
+def test_with_no_setter_the_summary_of_a_named_setter(stage: SetContactDetector) -> None:
+    summary = describe(stage.detect(leaderless_clip(dip(INSIDE, OTHER_HANDS))))
+    assert summary["isResolved"] is True
+    assert summary["setContact"] == INSIDE
+    assert summary["setterTouched"] is True
+    assert summary["setterTrack"] == TEAMMATE
+    assert summary["otherTrack"] == TEAMMATE
+    assert summary["namedByBall"] is True
+    assert summary["reversals"][0]["across"] is None
+    assert summary["notes"][0].startswith(leaderless_named_note(INSIDE, TEAMMATE, NEAR_NET))
+
+
+def test_with_no_setter_the_summary_of_nobody_at_the_ball(stage: SetContactDetector) -> None:
+    summary = describe(stage.detect(leaderless_clip(dip(INSIDE, FAR_AWAY))))
+    assert summary["isResolved"] is False
+    assert summary["setterTouched"] is None
+    assert summary["setterTrack"] is None
+    assert summary["otherTrack"] is None
+    assert summary["namedByBall"] is False
+
+
+def test_the_cli_names_a_setter_where_fr10_named_none(
+    tmp_path: Path, config_file: Path, capsys
+) -> None:
+    dataset = leaderless_clip(dip(INSIDE, OTHER_HANDS))
+    source = write_dataset(dataset, tmp_path / "in.json")
+    written = tmp_path / "set.json"
+    assert main([str(source), "--config", str(config_file), "--write", str(written)]) == EXIT_RESOLVED
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["setterTrack"] == TEAMMATE
+    assert printed["namedByBall"] is True
+    assert "FR-10 named no setter" in printed["notes"][0]
+    restored = read_dataset(written)
+    assert restored.set_contact == INSIDE
+    assert restored.setter_touched is True
+    assert roles(restored)[TEAMMATE] is PlayerRole.SETTER
+    assert roles(restored)[SETTER] is PlayerRole.OUTSIDE
+
+
+@pytest.mark.parametrize(
+    "ball, other", [(dip(NAMED_LAST + 1, OTHER_HANDS), TEAMMATE), (dip(INSIDE, FAR_AWAY), None)],
+    ids=["outside", "nobody"],
+)
+def test_the_cli_exits_two_where_fr10_named_none_and_the_ball_names_nobody(
+    tmp_path: Path, config_file: Path, capsys, ball: dict[int, Point], other: Optional[int]
+) -> None:
+    source = write_dataset(leaderless_clip(ball), tmp_path / "in.json")
+    written = tmp_path / "set.json"
+    assert main([str(source), "--config", str(config_file), "--write", str(written)]) == EXIT_UNRESOLVED
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["setterTrack"] is None
+    assert printed["setterTouched"] is None
+    assert printed["otherTrack"] == other
+    assert printed["namedByBall"] is False
+    restored = read_dataset(written)
+    assert restored.setter_touched is None
+    assert not any(p.role is PlayerRole.SETTER and p.team is NEAR for p in restored.players)
 
 
 # =============================================================================

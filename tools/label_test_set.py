@@ -96,14 +96,38 @@ def select_rallies(
     return sorted(items, key=lambda item: item["clip_id"])
 
 
-def page(items: Sequence[dict[str, Any]], fps: float = 30.0) -> str:
-    """Return the labelling page for ``items`` as one HTML document."""
-    data = json.dumps([dict(item, start=item["first_frame"] / fps) for item in items])
+TITLE = "Test set labels"
+HEADING = "Japan - USA: set directions (held-out test set)"
+INTRO = "Label the zone USA's setter's first set goes to, from USA's side (image left is LEFT)."
+STORAGE_KEY = "test-set-labels-jpn-usa"
+DOWNLOAD = "test_labels.csv"
+
+
+def page(
+    items: Sequence[dict[str, Any]],
+    fps: float = 30.0,
+    *,
+    title: str = TITLE,
+    heading: str = HEADING,
+    intro: str = INTRO,
+    storage_key: str = STORAGE_KEY,
+    download: str = DOWNLOAD,
+) -> str:
+    """Return the labelling page for ``items`` as one HTML document.
+
+    The keyword arguments let another set of rallies use the same page
+    (``tools/label_training_set.py``); the defaults give the held-out page.
+    An item's ``start`` in seconds, when given, overrides its first frame.
+    """
+    data = json.dumps([{**item, "start": item.get("start", item["first_frame"] / fps)} for item in items])
     buttons = "".join(
         f'<button data-label="{label}"><kbd>{key}</kbd> {html.escape(label.replace("_", " ").lower())}</button>'
         for key, label in zip("123456", LABELS)
     )
-    return PAGE.replace("@DATA@", data).replace("@BUTTONS@", buttons).replace("@COUNT@", str(len(items)))
+    text = (PAGE.replace("@TITLE@", html.escape(title, quote=False)).replace("@HEADING@", html.escape(heading, quote=False))
+            .replace("@INTRO@", html.escape(intro, quote=False)).replace("@KEY@", json.dumps(storage_key))
+            .replace("@FILE@", json.dumps(download)).replace("@FILENAME@", html.escape(download, quote=False)))
+    return text.replace("@DATA@", data).replace("@BUTTONS@", buttons).replace("@COUNT@", str(len(items)))
 
 
 def _read(path: Path, columns: Sequence[str]) -> list[dict[str, str]]:
@@ -136,7 +160,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
 PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Test set labels</title>
+<title>@TITLE@</title>
 <style>
 :root { --bg: #fafafa; --fg: #1b1b1b; --muted: #666; --line: #ddd; --accent: #1d4ed8; --done: #15803d; }
 @media (prefers-color-scheme: dark) { :root { --bg: #161616; --fg: #eee; --muted: #999; --line: #333; --accent: #60a5fa; --done: #4ade80; } }
@@ -150,17 +174,17 @@ input[type=text] { font: inherit; padding: 7px; flex: 1; min-width: 200px; backg
 .muted { color: var(--muted); }
 #progress b { color: var(--done); }
 </style></head><body>
-<h1 style="font-size:20px;margin:0 0 4px">Japan - USA: set directions (held-out test set)</h1>
-<p class="muted" style="margin:0 0 10px">@COUNT@ rallies. Label the zone USA's setter's first set goes to, from USA's side (image left is LEFT). Keys 1-6 label, n / p next / previous, space play or pause, r replay. Labels are kept in this browser until downloaded.</p>
+<h1 style="font-size:20px;margin:0 0 4px">@HEADING@</h1>
+<p class="muted" style="margin:0 0 10px">@COUNT@ rallies. @INTRO@ Keys 1-6 label, n / p next / previous, space play or pause, r replay. Labels are kept in this browser until downloaded.</p>
 <div class="bar"><span id="title"></span><span id="progress" class="muted"></span></div>
 <video id="v" controls muted playsinline></video>
 <div class="bar">@BUTTONS@</div>
 <div class="bar"><input id="note" type="text" placeholder="note (needed for exclude)">
 <label class="muted">speed <select id="speed"><option>0.5</option><option>0.75</option><option selected>1</option><option>1.5</option></select></label></div>
-<div class="bar"><button id="prev">previous</button><button id="next">next</button><button id="first">first unlabelled</button><button id="save">download test_labels.csv</button></div>
+<div class="bar"><button id="prev">previous</button><button id="next">next</button><button id="first">first unlabelled</button><button id="save">download @FILENAME@</button></div>
 <script>
 const ITEMS = @DATA@;
-const KEY = "test-set-labels-jpn-usa";
+const KEY = @KEY@;
 let labels = {}, i = 0;
 try { labels = JSON.parse(localStorage.getItem(KEY) || "{}"); } catch (e) {}
 function store() { try { localStorage.setItem(KEY, JSON.stringify(labels)); } catch (e) {} }
@@ -170,7 +194,7 @@ function show(k) {
   const it = ITEMS[i], l = labels[it.clip_id] || {};
   v.src = it.video; v.playbackRate = +document.getElementById("speed").value;
   v.addEventListener("loadedmetadata", () => { v.currentTime = it.start; v.play(); }, { once: true });
-  document.getElementById("title").textContent = `${i + 1} / ${ITEMS.length}  ${it.clip_id}`;
+  document.getElementById("title").textContent = `${i + 1} / ${ITEMS.length}  ${it.clip_id}${it.whole_clip ? " (whole clip)" : ""}`;
   note.value = l.note || "";
   document.querySelectorAll("[data-label]").forEach(b => b.classList.toggle("on", b.dataset.label === l.label));
   const n = ITEMS.filter(x => labels[x.clip_id] && labels[x.clip_id].label).length;
@@ -191,7 +215,7 @@ document.getElementById("save").onclick = () => {
   const q = s => '"' + String(s).replace(/"/g, '""') + '"';
   const rows = ["clip_id,label,note"].concat(ITEMS.filter(x => labels[x.clip_id]).map(x => [x.clip_id, labels[x.clip_id].label, q(labels[x.clip_id].note || "")].join(",")));
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([rows.join("\\n") + "\\n"], { type: "text/csv" }));
-  a.download = "test_labels.csv"; a.click();
+  a.download = @FILE@; a.click();
 };
 document.addEventListener("keydown", e => {
   if (e.target === note) return;

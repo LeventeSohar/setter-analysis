@@ -1,0 +1,630 @@
+{
+  "commit": "7b24f4d2498550d9fb01c4cda8b9c72d40709565",
+  "labelsSha256": "b19ed10e4aaa5289e16850737da588865379e872e0f7f07e0ce1e85a309fcc7e",
+  "rulesSha256": "1f69decf92374805aa562e6721b2adf045aad8003b136ff8db5b71c9bafa1a3f",
+  "reviewedSha256": "df941e2758eca5716290b3dfc1613792b70ddde2804b710d559597c2a5cb8c18",
+  "runSha256": "2b76867ace11fc842c34fa23c5a80c588077267ed11101315ff30d51c8f60ddd",
+  "coachWeight": 0.3,
+  "featureSet": "position",
+  "labels": {
+    "LEFT": 26,
+    "RIGHT": 18,
+    "EXCLUDE": 44,
+    "MIDDLE": 17,
+    "OTHER_SETTER": 6,
+    "NO_SET": 6
+  },
+  "scored": 61,
+  "reached": 18,
+  "stoppedBecause": {
+    "the set contact is undecided (FR-30)": 15,
+    "no serve contact found (FR-29)": 13,
+    "no setter named (FR-10)": 5,
+    "the setter did not touch the ball (FR-30): no set to predict": 4,
+    "the chain stopped: no calibration: FR-4's confidence is zero: it refused its labelling or had nothing to contradict it, so its lines are not calibrated": 2,
+    "the chain stopped: no calibration: a bounding line is missing": 2,
+    "no setter position before the set (FR-33)": 2
+  },
+  "rulesFiredOn": 1,
+  "scores": {
+    "logistic": {
+      "endToEnd": {
+        "correct": 6,
+        "total": 61,
+        "interval95": [
+          0.046,
+          0.198
+        ],
+        "byDirection": {
+          "LEFT": "3/26",
+          "MIDDLE": "1/17",
+          "RIGHT": "2/18"
+        }
+      },
+      "modelOnly": {
+        "correct": 6,
+        "total": 18,
+        "interval95": [
+          0.163,
+          0.563
+        ]
+      }
+    },
+    "logistic_with_rules": {
+      "endToEnd": {
+        "correct": 6,
+        "total": 61,
+        "interval95": [
+          0.046,
+          0.198
+        ],
+        "byDirection": {
+          "LEFT": "3/26",
+          "MIDDLE": "1/17",
+          "RIGHT": "2/18"
+        }
+      },
+      "modelOnly": {
+        "correct": 6,
+        "total": 18,
+        "interval95": [
+          0.163,
+          0.563
+        ]
+      }
+    },
+    "ridge": {
+      "endToEnd": {
+        "correct": 6,
+        "total": 61,
+        "interval95": [
+          0.046,
+          0.198
+        ],
+        "byDirection": {
+          "LEFT": "3/26",
+          "MIDDLE": "1/17",
+          "RIGHT": "2/18"
+        }
+      },
+      "modelOnly": {
+        "correct": 6,
+        "total": 18,
+        "interval95": [
+          0.163,
+          0.563
+        ]
+      }
+    },
+    "majority": {
+      "endToEnd": {
+        "correct": 3,
+        "total": 61,
+        "interval95": [
+          0.017,
+          0.135
+        ],
+        "byDirection": {
+          "LEFT": "0/26",
+          "MIDDLE": "3/17",
+          "RIGHT": "0/18"
+        }
+      },
+      "modelOnly": {
+        "correct": 3,
+        "total": 18,
+        "interval95": [
+          0.058,
+          0.392
+        ]
+      }
+    }
+  },
+  "rallies": [
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0002",
+      "label": "LEFT",
+      "reason": "the setter did not touch the ball (FR-30): no set to predict"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0003",
+      "label": "RIGHT",
+      "reason": null,
+      "features": {
+        "net_distance": 1.203,
+        "lateral_position": 5.207
+      },
+      "rulesFired": [],
+      "predictions": {
+        "logistic": "MIDDLE",
+        "logistic_with_rules": "MIDDLE",
+        "ridge": "MIDDLE",
+        "majority": "MIDDLE"
+      }
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0007",
+      "label": "MIDDLE",
+      "reason": "the setter did not touch the ball (FR-30): no set to predict"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0008",
+      "label": "RIGHT",
+      "reason": null,
+      "features": {
+        "net_distance": 0.478,
+        "lateral_position": 5.675
+      },
+      "rulesFired": [],
+      "predictions": {
+        "logistic": "MIDDLE",
+        "logistic_with_rules": "MIDDLE",
+        "ridge": "MIDDLE",
+        "majority": "MIDDLE"
+      }
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0015",
+      "label": "MIDDLE",
+      "reason": null,
+      "features": {
+        "net_distance": 1.729,
+        "lateral_position": 5.019
+      },
+      "rulesFired": [],
+      "predictions": {
+        "logistic": "LEFT",
+        "logistic_with_rules": "LEFT",
+        "ridge": "LEFT",
+        "majority": "MIDDLE"
+      }
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0018",
+      "label": "RIGHT",
+      "reason": "the set contact is undecided (FR-30)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0020",
+      "label": "LEFT",
+      "reason": null,
+      "features": {
+        "net_distance": 1.443,
+        "lateral_position": 5.5
+      },
+      "rulesFired": [],
+      "predictions": {
+        "logistic": "MIDDLE",
+        "logistic_with_rules": "MIDDLE",
+        "ridge": "MIDDLE",
+        "majority": "MIDDLE"
+      }
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0022",
+      "label": "MIDDLE",
+      "reason": null,
+      "features": {
+        "net_distance": 3.965,
+        "lateral_position": 5.816
+      },
+      "rulesFired": [],
+      "predictions": {
+        "logistic": "LEFT",
+        "logistic_with_rules": "LEFT",
+        "ridge": "LEFT",
+        "majority": "MIDDLE"
+      }
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0027",
+      "label": "MIDDLE",
+      "reason": "no serve contact found (FR-29)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0031",
+      "label": "LEFT",
+      "reason": null,
+      "features": {
+        "net_distance": -0.516,
+        "lateral_position": 5.128
+      },
+      "rulesFired": [],
+      "predictions": {
+        "logistic": "MIDDLE",
+        "logistic_with_rules": "MIDDLE",
+        "ridge": "MIDDLE",
+        "majority": "MIDDLE"
+      }
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0034",
+      "label": "RIGHT",
+      "reason": "the setter did not touch the ball (FR-30): no set to predict"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0036",
+      "label": "RIGHT",
+      "reason": "the chain stopped: no calibration: FR-4's confidence is zero: it refused its labelling or had nothing to contradict it, so its lines are not calibrated"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0042",
+      "label": "LEFT",
+      "reason": "no serve contact found (FR-29)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0047",
+      "label": "RIGHT",
+      "reason": "no setter named (FR-10)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0049",
+      "label": "LEFT",
+      "reason": null,
+      "features": {
+        "net_distance": 0.409,
+        "lateral_position": 5.224
+      },
+      "rulesFired": [],
+      "predictions": {
+        "logistic": "MIDDLE",
+        "logistic_with_rules": "MIDDLE",
+        "ridge": "MIDDLE",
+        "majority": "MIDDLE"
+      }
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0050",
+      "label": "RIGHT",
+      "reason": "no serve contact found (FR-29)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0053",
+      "label": "LEFT",
+      "reason": "the chain stopped: no calibration: a bounding line is missing"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0054",
+      "label": "MIDDLE",
+      "reason": "the set contact is undecided (FR-30)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0056",
+      "label": "MIDDLE",
+      "reason": "the set contact is undecided (FR-30)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0060",
+      "label": "LEFT",
+      "reason": "the chain stopped: no calibration: FR-4's confidence is zero: it refused its labelling or had nothing to contradict it, so its lines are not calibrated"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0065",
+      "label": "LEFT",
+      "reason": null,
+      "features": {
+        "net_distance": 3.496,
+        "lateral_position": 5.293
+      },
+      "rulesFired": [],
+      "predictions": {
+        "logistic": "LEFT",
+        "logistic_with_rules": "LEFT",
+        "ridge": "LEFT",
+        "majority": "MIDDLE"
+      }
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0066",
+      "label": "RIGHT",
+      "reason": "no serve contact found (FR-29)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0067",
+      "label": "LEFT",
+      "reason": null,
+      "features": {
+        "net_distance": 1.247,
+        "lateral_position": 4.479
+      },
+      "rulesFired": [],
+      "predictions": {
+        "logistic": "MIDDLE",
+        "logistic_with_rules": "MIDDLE",
+        "ridge": "MIDDLE",
+        "majority": "MIDDLE"
+      }
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0072",
+      "label": "RIGHT",
+      "reason": "the set contact is undecided (FR-30)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0075",
+      "label": "LEFT",
+      "reason": "no setter position before the set (FR-33)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0076",
+      "label": "LEFT",
+      "reason": null,
+      "features": {
+        "net_distance": 1.383,
+        "lateral_position": 6.901
+      },
+      "rulesFired": [],
+      "predictions": {
+        "logistic": "MIDDLE",
+        "logistic_with_rules": "MIDDLE",
+        "ridge": "MIDDLE",
+        "majority": "MIDDLE"
+      }
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0080",
+      "label": "RIGHT",
+      "reason": "the set contact is undecided (FR-30)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0082",
+      "label": "MIDDLE",
+      "reason": "no serve contact found (FR-29)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0084",
+      "label": "LEFT",
+      "reason": null,
+      "features": {
+        "net_distance": 0.556,
+        "lateral_position": 3.548
+      },
+      "rulesFired": [],
+      "predictions": {
+        "logistic": "MIDDLE",
+        "logistic_with_rules": "MIDDLE",
+        "ridge": "MIDDLE",
+        "majority": "MIDDLE"
+      }
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0086",
+      "label": "LEFT",
+      "reason": null,
+      "features": {
+        "net_distance": 3.032,
+        "lateral_position": 5.561
+      },
+      "rulesFired": [],
+      "predictions": {
+        "logistic": "LEFT",
+        "logistic_with_rules": "LEFT",
+        "ridge": "LEFT",
+        "majority": "MIDDLE"
+      }
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0090",
+      "label": "RIGHT",
+      "reason": null,
+      "features": {
+        "net_distance": 1.92,
+        "lateral_position": 6.958
+      },
+      "rulesFired": [],
+      "predictions": {
+        "logistic": "RIGHT",
+        "logistic_with_rules": "RIGHT",
+        "ridge": "RIGHT",
+        "majority": "MIDDLE"
+      }
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0093",
+      "label": "LEFT",
+      "reason": "no serve contact found (FR-29)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0096",
+      "label": "RIGHT",
+      "reason": "the set contact is undecided (FR-30)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0101",
+      "label": "MIDDLE",
+      "reason": "no setter named (FR-10)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0102",
+      "label": "LEFT",
+      "reason": "the set contact is undecided (FR-30)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0106",
+      "label": "MIDDLE",
+      "reason": "no setter named (FR-10)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0113",
+      "label": "LEFT",
+      "reason": "no serve contact found (FR-29)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0115",
+      "label": "LEFT",
+      "reason": "the set contact is undecided (FR-30)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0119",
+      "label": "RIGHT",
+      "reason": "no serve contact found (FR-29)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0125",
+      "label": "LEFT",
+      "reason": "no serve contact found (FR-29)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0128",
+      "label": "MIDDLE",
+      "reason": "no serve contact found (FR-29)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0132",
+      "label": "RIGHT",
+      "reason": null,
+      "features": {
+        "net_distance": 2.616,
+        "lateral_position": 4.549
+      },
+      "rulesFired": [],
+      "predictions": {
+        "logistic": "LEFT",
+        "logistic_with_rules": "LEFT",
+        "ridge": "LEFT",
+        "majority": "MIDDLE"
+      }
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0134",
+      "label": "MIDDLE",
+      "reason": "the set contact is undecided (FR-30)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0139",
+      "label": "RIGHT",
+      "reason": "the chain stopped: no calibration: a bounding line is missing"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0143",
+      "label": "MIDDLE",
+      "reason": "the set contact is undecided (FR-30)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0146",
+      "label": "RIGHT",
+      "reason": null,
+      "features": {
+        "net_distance": 3.491,
+        "lateral_position": 3.206
+      },
+      "rulesFired": [
+        "attack_line"
+      ],
+      "predictions": {
+        "logistic": "LEFT",
+        "logistic_with_rules": "LEFT",
+        "ridge": "LEFT",
+        "majority": "MIDDLE"
+      }
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0147",
+      "label": "LEFT",
+      "reason": "the set contact is undecided (FR-30)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0152",
+      "label": "LEFT",
+      "reason": "the set contact is undecided (FR-30)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0156",
+      "label": "LEFT",
+      "reason": "the setter did not touch the ball (FR-30): no set to predict"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0160",
+      "label": "MIDDLE",
+      "reason": null,
+      "features": {
+        "net_distance": 0.501,
+        "lateral_position": 5.376
+      },
+      "rulesFired": [],
+      "predictions": {
+        "logistic": "MIDDLE",
+        "logistic_with_rules": "MIDDLE",
+        "ridge": "MIDDLE",
+        "majority": "MIDDLE"
+      }
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0161",
+      "label": "MIDDLE",
+      "reason": "the set contact is undecided (FR-30)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0163",
+      "label": "MIDDLE",
+      "reason": "no serve contact found (FR-29)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0164",
+      "label": "RIGHT",
+      "reason": "no setter named (FR-10)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0167",
+      "label": "MIDDLE",
+      "reason": "no serve contact found (FR-29)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0168",
+      "label": "MIDDLE",
+      "reason": "no serve contact found (FR-29)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0176",
+      "label": "LEFT",
+      "reason": "no setter named (FR-10)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0186",
+      "label": "LEFT",
+      "reason": "no setter position before the set (FR-33)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0190",
+      "label": "LEFT",
+      "reason": "the set contact is undecided (FR-30)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0192",
+      "label": "LEFT",
+      "reason": "the set contact is undecided (FR-30)"
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0196",
+      "label": "RIGHT",
+      "reason": null,
+      "features": {
+        "net_distance": 2.862,
+        "lateral_position": 6.567
+      },
+      "rulesFired": [],
+      "predictions": {
+        "logistic": "RIGHT",
+        "logistic_with_rules": "RIGHT",
+        "ridge": "RIGHT",
+        "majority": "MIDDLE"
+      }
+    },
+    {
+      "clip_id": "jpn-usa-vnl2026/rally_0211",
+      "label": "LEFT",
+      "reason": null,
+      "features": {
+        "net_distance": 1.899,
+        "lateral_position": 4.609
+      },
+      "rulesFired": [],
+      "predictions": {
+        "logistic": "LEFT",
+        "logistic_with_rules": "LEFT",
+        "ridge": "LEFT",
+        "majority": "MIDDLE"
+      }
+    }
+  ]
+}

@@ -61,6 +61,18 @@ not a fully independent reference for FR-30 (``tools/evaluate_contacts.py``).
 A missing value is an empty cell. The angle is in degrees, -90 to 90, 0
 parallel to the net; FR-34 turns it into the doubled angle's cosine and sine.
 
+The pipeline's rows
+-------------------
+After the 90, by the developer's decision 2026-12-20 to grow the training
+table: every set with an approved direction in ``corpus/clips.csv`` that is
+not among the 90 and whose corpus run (``data/derived/corpus_run.csv``)
+reached the setter's position, with FR-33's net distance and lateral position
+and FR-30's contact frame. ``position_source`` says ``pipeline``, or
+``pipeline early`` where FR-33 measured it in its earlier window; the review id
+and the shoulder angle are empty, since FR-33's angle is not the study's
+MediaPipe angle (CONTEXT.md section 6). A row from the held-out match
+(``HELD_OUT``) is refused, so the table can never hold a test rally.
+
     python -m tools.export_reviewed
 """
 
@@ -83,6 +95,10 @@ REVIEW = ROOT / "pose-results" / "review-90" / "review.csv"
 POSES = ROOT / "pose-results" / "motion-90" / "poses"
 DERIVED = ROOT / "data" / "derived"
 TABLE = ROOT / "corpus" / "reviewed_features.csv"
+CLIPS = ROOT / "corpus" / "clips.csv"
+RUN = DERIVED / "corpus_run.csv"
+HELD_OUT = "jpn-usa-vnl2026"
+DIRECTIONS = ("LEFT", "MIDDLE", "RIGHT")
 CUTOFF_MS = "100"
 SOURCE = "paired"
 COLUMNS = (
@@ -177,12 +193,66 @@ def _write() -> int:
             _cell(STUDY, r["angle_deg"]),
             "" if contacts.get(clip) is None else str(contacts[clip]),
         ])
+    added = pipeline_rows({r["clip"] for r in rows})
     with TABLE.open("w", newline="") as handle:
         writer = csv.writer(handle)
         writer.writerow(COLUMNS)
         writer.writerows(table)
-    print(f"wrote {len(rows)} row(s) to {TABLE.relative_to(ROOT)}")
+        writer.writerows(added)
+    print(f"wrote {len(rows) + len(added)} row(s) to {TABLE.relative_to(ROOT)}: "
+          f"{len(rows)} from the study, {len(added)} from the pipeline")
     return 0
+
+
+def pipeline_rows(study: set[str]) -> list[list[str]]:
+    """Return the table rows for approved sets outside ``study`` that the pipeline measured.
+
+    In clip order. A clip with an approved direction but no run row, or a run
+    row with no net distance, is left out. Raise ``ExportError`` naming the
+    file when one is unreadable, a direction is not LEFT, MIDDLE or RIGHT, a
+    selected run cell is not a number, or a selected clip is from ``HELD_OUT``.
+    """
+    clips = _rows(CLIPS, ("clip_id", "match_id", "set_direction"))
+    run = {r["clip_id"]: r for r in _rows(RUN, ("clip_id", "net_distance", "lateral_position",
+                                                 "set_contact", "position_window"))}
+    table = []
+    for entry in sorted(clips, key=lambda e: e["clip_id"]):
+        clip, direction = entry["clip_id"], entry["set_direction"].strip()
+        if not direction or clip in study:
+            continue
+        if direction not in DIRECTIONS:
+            raise ExportError(f"{CLIPS.relative_to(ROOT)}: {clip} has direction {direction!r}")
+        found = run.get(clip)
+        if found is None or not found["net_distance"].strip():
+            continue
+        if entry["match_id"] == HELD_OUT or clip.startswith(HELD_OUT + "/"):
+            raise ExportError(f"{CLIPS.relative_to(ROOT)}: {clip} is from the held-out match {HELD_OUT}")
+        distance = _cell(RUN, found["net_distance"].strip())
+        lateral = _cell(RUN, found["lateral_position"].strip())
+        contact = _cell(RUN, found["set_contact"].strip())
+        early = found["position_window"].strip() == "early"
+        table.append([
+            clip, entry["match_id"], "", direction,
+            "" if distance == "" else f"{float(distance):.3f}",
+            "" if lateral == "" else f"{float(lateral):.3f}",
+            "pipeline early" if early else "pipeline",
+            "",
+            "" if contact == "" else str(int(float(contact))),
+        ])
+    return table
+
+
+def _rows(path: Path, columns: Sequence[str]) -> list[dict[str, str]]:
+    """Return a CSV's rows; raise ``ExportError`` naming it when unreadable or short of a column."""
+    try:
+        with path.open(newline="", encoding="utf-8") as handle:
+            reader = csv.DictReader(handle)
+            missing = [c for c in columns if c not in (reader.fieldnames or [])]
+            if missing:
+                raise ExportError(f"{path.relative_to(ROOT)} lacks the column(s) {', '.join(missing)}")
+            return list(reader)
+    except OSError as error:
+        raise ExportError(f"{path.relative_to(ROOT)} cannot be read: {error!r}") from error
 
 
 def setter_position(

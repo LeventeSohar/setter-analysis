@@ -20,6 +20,18 @@ exactly on a frame time is kept through ``math.isclose``): an approach position 
 an airborne player's feet project metres off (CONTEXT.md section 7). Past the
 net is negative. At least ``features.min_distance_frames`` observations.
 
+When that window holds fewer, the earlier one from
+``features.early_window_start_seconds`` to the window's start is used instead,
+and ``position_window`` says "early" ("regular" otherwise; None, with
+``distance_frames`` the regular window's count, when neither has enough). Added 2026-12-20
+by the developer's choice (option A of three): of 11 USA sets with a setter
+but no position, 7 have enough observations of him in the earlier second,
+5 of them labelled; FR-5 gives his detections in the regular window to a
+teammate's id near the net. The price, measured on 56 sets with both windows:
+the earlier median differs by -0.01 m at the median, -0.76 to +0.35 m between
+the quartiles and 4.3 m at most, since the setter is often still moving to the
+setting spot. The flag lets an evaluation compare or exclude these.
+
 Lateral position
 ----------------
 The median, over the same observations, of how far across the court the
@@ -97,6 +109,7 @@ from src.dataset.schema import (
 
 CONFIG_KEY_DISTANCE_START = "features.distance_window_start_seconds"
 CONFIG_KEY_DISTANCE_END = "features.distance_window_end_seconds"
+CONFIG_KEY_EARLY_START = "features.early_window_start_seconds"
 CONFIG_KEY_MIN_DISTANCE_FRAMES = "features.min_distance_frames"
 CONFIG_KEY_SHOULDER_END = "features.shoulder_end_seconds"
 CONFIG_KEY_SHOULDER_WINDOW = "features.shoulder_window_seconds"
@@ -131,6 +144,7 @@ class FeatureResult:
     net_distance: Optional[float] = None
     lateral_position: Optional[float] = None
     distance_frames: int = 0
+    position_window: Optional[str] = None
     shoulder_angle: Optional[float] = None
     shoulder_cos2: Optional[float] = None
     shoulder_sin2: Optional[float] = None
@@ -150,6 +164,12 @@ class FeatureExtractor:
             raise FeatureError(
                 f"{CONFIG_KEY_DISTANCE_END} must be less than {CONFIG_KEY_DISTANCE_START}, "
                 f"got {self._distance_end!r} and {self._distance_start!r}"
+            )
+        self._early_start = _read_number(config, CONFIG_KEY_EARLY_START)
+        if self._early_start <= self._distance_start:
+            raise FeatureError(
+                f"{CONFIG_KEY_EARLY_START} must be greater than {CONFIG_KEY_DISTANCE_START}, "
+                f"got {self._early_start!r} and {self._distance_start!r}"
             )
         self._min_distance_frames = _read_count(config, CONFIG_KEY_MIN_DISTANCE_FRAMES)
         self._shoulder_end = _read_number(config, CONFIG_KEY_SHOULDER_END)
@@ -206,6 +226,16 @@ class FeatureExtractor:
             for o in observations
             if _within(before[o.frame_index], self._distance_end, self._distance_start)
         ]
+        window = "regular"
+        regular_count = len(in_distance)
+        if regular_count < self._min_distance_frames:
+            in_distance = [
+                o
+                for o in observations
+                if _within(before[o.frame_index], self._distance_start, self._early_start)
+                and not math.isclose(before[o.frame_index], self._distance_start)
+            ]
+            window = "early"
         distances = sorted(self._short_of_net(o.court_position, team.side) for o in in_distance)
         laterals = sorted(
             self._court.distance_from_team_left(o.court_position, team.side) for o in in_distance
@@ -213,14 +243,25 @@ class FeatureExtractor:
         enough = len(distances) >= self._min_distance_frames
         net_distance = _median(distances) if enough else None
         lateral = _median(laterals) if enough else None
-        distance_note = (
-            f"net distance {net_distance:.2f} m short of the net and {lateral:.2f} m from the "
-            f"team's left sideline, medians of {len(distances)} observations"
-            if enough
-            else f"no net distance: {len(distances)} setter observations from "
-            f"{self._distance_start:g} to {self._distance_end:g} s before the contact, "
-            f"{self._min_distance_frames} needed"
-        )
+        if enough and window == "regular":
+            distance_note = (
+                f"net distance {net_distance:.2f} m short of the net and {lateral:.2f} m from the "
+                f"team's left sideline, medians of {len(distances)} observations"
+            )
+        elif enough:
+            distance_note = (
+                f"net distance {net_distance:.2f} m short of the net and {lateral:.2f} m from the "
+                f"team's left sideline, medians of {len(distances)} observations from the early "
+                f"window, {self._early_start:g} to {self._distance_start:g} s before the contact "
+                f"({regular_count} in the regular one)"
+            )
+        else:
+            distance_note = (
+                f"no net distance: {regular_count} setter observations from "
+                f"{self._distance_start:g} to {self._distance_end:g} s before the contact and "
+                f"{len(distances)} from {self._early_start:g} to {self._distance_start:g} s, "
+                f"{self._min_distance_frames} needed"
+            )
 
         transform = dataset.calibration.transform if dataset.calibration is not None else None
         in_shoulder = [
@@ -264,7 +305,8 @@ class FeatureExtractor:
             setter_track=setter,
             net_distance=net_distance,
             lateral_position=lateral,
-            distance_frames=len(distances),
+            distance_frames=len(distances) if net_distance is not None else regular_count,
+            position_window=window if net_distance is not None else None,
             shoulder_angle=angle,
             shoulder_cos2=math.cos(math.radians(2 * angle)) if angle is not None else None,
             shoulder_sin2=math.sin(math.radians(2 * angle)) if angle is not None else None,

@@ -513,3 +513,131 @@ def test_main_exits_1_on_a_clip_listed_twice_and_writes_nothing(paths, capsys):
     err = capsys.readouterr().err
     assert err.strip() == f"error: {paths['run']} lists {clip_id(1)} twice"
     assert not paths["out"].exists()
+
+
+# ----------------------------------------------------------------------------
+# page: the keyword arguments another set of rallies uses
+# ----------------------------------------------------------------------------
+
+
+def custom_page(items: Sequence[dict[str, Any]], **overrides: str) -> str:
+    """``page`` with every keyword argument set to a marked value, then ``overrides``."""
+    values = {
+        "title": "TITLE-MARK",
+        "heading": "HEADING-MARK",
+        "intro": "INTRO-MARK.",
+        "storage_key": "KEY-MARK",
+        "download": "DOWNLOAD-MARK.csv",
+    }
+    values.update(overrides)
+    return lab.page(items, **values)
+
+
+def test_the_defaults_give_the_held_out_page():
+    text = lab.page(items_for((1,)))
+    assert f"<title>{lab.TITLE}</title>" in text
+    assert f">{lab.HEADING}</h1>" in text
+    assert f"1 rallies. {lab.INTRO} Keys 1-6" in text
+    assert f"const KEY = {json.dumps(lab.STORAGE_KEY)};" in text
+    assert f"a.download = {json.dumps(lab.DOWNLOAD)};" in text
+    assert f"download {lab.DOWNLOAD}</button>" in text
+
+
+def test_the_held_out_page_names_its_match_and_downloads_test_labels_csv():
+    assert "Japan - USA" in lab.HEADING
+    assert lab.DOWNLOAD == "test_labels.csv"  # the name the module docstring gives
+
+
+def test_each_keyword_argument_lands_in_its_own_place():
+    text = custom_page(items_for((1, 2)))
+    assert "<title>TITLE-MARK</title>" in text
+    assert ">HEADING-MARK</h1>" in text
+    assert "2 rallies. INTRO-MARK. Keys 1-6" in text
+    assert 'const KEY = "KEY-MARK";' in text
+    assert 'a.download = "DOWNLOAD-MARK.csv";' in text
+    assert "download DOWNLOAD-MARK.csv</button>" in text
+
+
+def test_no_default_survives_when_every_keyword_argument_is_given():
+    text = custom_page(items_for((1,)))
+    for default in (lab.TITLE, lab.HEADING, lab.INTRO, lab.STORAGE_KEY, lab.DOWNLOAD):
+        assert default not in text
+    assert re.findall(r"@[A-Z]+@", text) == []
+
+
+@pytest.mark.parametrize("field", ["title", "heading", "intro"])
+def test_text_shown_on_the_page_is_html_escaped(field: str):
+    text = custom_page([], **{field: "<b>A & B</b>"})
+    assert "<b>A & B</b>" not in text
+    assert "&lt;b&gt;A &amp; B&lt;/b&gt;" in text
+
+
+def test_the_download_name_is_escaped_on_its_button_and_kept_whole_for_the_browser():
+    name = "<b>A & B</b>.csv"
+    text = custom_page([], download=name)
+    assert "download &lt;b&gt;A &amp; B&lt;/b&gt;.csv</button>" in text
+    assert f"a.download = {json.dumps(name)};" in text
+
+
+def test_the_storage_key_and_download_name_are_javascript_string_literals():
+    key, name = 'it\'s "quoted"', 'a "b".csv'
+    text = custom_page([], storage_key=key, download=name)
+    assert f"const KEY = {json.dumps(key)};" in text
+    assert f"a.download = {json.dumps(name)};" in text
+
+
+def test_the_page_with_keyword_arguments_still_parses(node: str, tmp_path: Path):
+    text = custom_page(items_for((1, 2)), storage_key='k"\'', download='d"\'.csv')
+    script = re.search(r"<script>\n(.*)</script>", text, re.S)
+    assert script, "the page holds no script"
+    path = tmp_path / "page.js"
+    path.write_text(script.group(1), encoding="utf-8")
+    done = subprocess.run([node, "--check", str(path)], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+
+
+# ----------------------------------------------------------------------------
+# page: an item's optional start and whole_clip
+# ----------------------------------------------------------------------------
+
+
+def test_an_items_start_overrides_its_first_frame():
+    (item,) = items_for((1,))
+    (got,) = embedded(lab.page([{**item, "start": 2.5}]))
+    assert got["start"] == 2.5
+    assert got["first_frame"] == item["first_frame"]
+
+
+def test_a_start_of_zero_still_overrides_the_first_frame():
+    (item,) = items_for((1,))
+    assert item["first_frame"] > 0
+    (got,) = embedded(lab.page([{**item, "start": 0.0}], fps=MEASURED_FPS))
+    assert got["start"] == 0
+
+
+def test_a_given_start_does_not_depend_on_the_frame_rate():
+    (item,) = items_for((1,))
+    starts = {embedded(lab.page([{**item, "start": 1.25}], fps=fps))[0]["start"] for fps in (25.0, 30.0, 60.0)}
+    assert starts == {1.25}
+
+
+def test_only_the_item_with_a_start_has_it_overridden():
+    first, second = items_for((1, 2))
+    got = embedded(lab.page([{**first, "start": 0.0}, second], fps=MEASURED_FPS))
+    assert [g["start"] for g in got] == [0, pytest.approx(second["first_frame"] / MEASURED_FPS)]
+
+
+def test_whole_clip_passes_through_to_the_page_and_is_shown_in_the_title():
+    first, second = items_for((1, 2))
+    text = lab.page([{**first, "whole_clip": True}, second])
+    got = embedded(text)
+    assert got[0]["whole_clip"] is True
+    assert "whole_clip" not in got[1]
+    assert '${it.whole_clip ? " (whole clip)" : ""}' in text
+
+
+def test_the_page_does_not_change_the_items_it_is_given():
+    items = items_for((1, 2))
+    before = [dict(item) for item in items]
+    lab.page(items, fps=25.0)
+    assert items == before

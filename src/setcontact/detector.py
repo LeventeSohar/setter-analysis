@@ -22,7 +22,8 @@ least ``set.min_reversal_pixels`` within ``set.reversal_window_seconds`` either
 side (measured at the sets: falls 103-195 px, rises 81-123). Only reversals after
 serve contact count. The setter is the analysed side's player FR-10 marked
 SETTER; his box is the observation nearest the reversal, within
-``set.max_frame_offset_seconds``.
+``set.max_frame_offset_seconds``. When FR-10 named nobody (a near tie), there
+is no setter's box, and only the ball can name one (the last section).
 
 What it reports
 ---------------
@@ -32,10 +33,15 @@ What it reports
   (below), and the setter seen at every reversal: resolved,
   ``setter_touched`` False. The developer's ground truth has two such clips
   (rotation_1 and rotation_4).
-- Unresolved, saying why: no serve contact, no setter, no ball path; a
+- No reversal at his hands and the first at another analysed player's hands
+  near the net (below) within the naming window after the serve: resolved,
+  that player named the setter (``named_by_ball``; see the last section).
+- Unresolved, saying why: no serve contact, two setters, no ball path; with
+  no setter from FR-10, no other player at the ball in the naming window; a
   reversal at another analysed player's hands, not the libero's, no more than
-  ``set.max_short_of_net_metres`` short of the net, with none at the setter's
-  (``other_frame`` and ``other_track`` name the first); or a reversal where
+  ``set.max_short_of_net_metres`` short of the net, outside the naming
+  window, with none at the setter's (``other_frame`` and ``other_track`` name
+  the first); or a reversal where
   the setter was not seen and none at his hands, so his touch cannot be ruled
   out (rotation_6, where his track ends at frame 205 and the
   set is at 213).
@@ -47,9 +53,9 @@ analysed team raises ``SetContactError``.
 What it deliberately does not do
 --------------------------------
 It does not find the ball (FR-3) or the setter (FR-10), and does not say where
-the set goes. A set taken by another player is not a setter contact; near
-the net it makes the result unresolved (below), further back it is "no setter
-contact".
+the set goes. A set taken by another player near the net names him the setter
+inside the naming window and makes the result unresolved outside it (below);
+further back it is "no setter contact".
 
 Another player at the ball is a doubt, not an answer
 ----------------------------------------------------
@@ -64,8 +70,34 @@ an answer, so the stage reports unresolved and names the frame and player for
 review. Measured on the USA clips: every set FR-30 found was taken 4.13 m or
 less short of the net (0065), the setter's feet past it when he jumps; passes
 and digs on the clips checked as no setter contact lie 3.44 m (0164) to 7.5 m
-short. No distance separates them all, and the stage does not try to name the
-set from this; it only refuses to say "no setter contact".
+short. No distance separates them all, and the stage did not then name the
+set from this; it only refused to say "no setter contact". Time after the
+serve does separate them on the training matches, which the next section uses.
+
+The ball names the setter, in a window after the serve
+------------------------------------------------------
+Added 2026-12-20, by the developer's go-ahead after the coverage diagnosis
+(CONTEXT.md section 7): of the 96 labelled training sets, 23 stopped here
+undecided, and in 18 the reversal found was within 5 frames of the reviewed
+contact; the set was found, only its setter was in doubt (FR-10 named the
+wrong player, or FR-5 gave the setter a new id before the set). So when that
+other player's reversal comes between ``set.min_named_seconds_after_serve``
+and ``set.max_named_seconds_after_serve`` after serve contact, he is named the
+setter: resolved, ``set_contact`` that frame, ``setter_touched`` True,
+``setter_track`` his track, ``named_by_ball`` True, and ``apply_set_contact``
+moves the SETTER role to him. Measured on the training matches before
+choosing: the 16 such reversals at the reviewed set lie 2.13-2.90 s after the
+serve; the cases it must not name lie outside, two passes on clips with no
+setter contact at 0.60 and 1.00 s, a late touch at 8.60 s and later touches in
+three labelled rallies at 3.10, 7.93 and 9.80 s. 1.5 and 3.0 are starting
+values; the upper gap is narrow (2.90 against 3.10). Outside the window the
+result stays unresolved, as before. Since 2026-12-20 the same rule runs when FR-10 named nobody, a lead under
+``setter.ambiguity_margin`` (7 of the 66 labelled USA sets): the first
+reversal at any analysed player's hands near the net, in the window, names
+him; outside it, or with none, the result is unresolved, never "no setter
+contact", since nobody's touch can be ruled out. Who sets is decided by the
+ball only here; a set by a player other than the setter, which the developer discards,
+is named as the setter's when it falls in the window.
 """
 
 from __future__ import annotations
@@ -85,6 +117,8 @@ CONFIG_KEY_MAX_ABOVE = "set.max_above_box_top"
 CONFIG_KEY_MAX_BELOW = "set.max_below_box_top"
 CONFIG_KEY_MAX_OFFSET = "set.max_frame_offset_seconds"
 CONFIG_KEY_MAX_SHORT_OF_NET = "set.max_short_of_net_metres"
+CONFIG_KEY_MIN_NAMED = "set.min_named_seconds_after_serve"
+CONFIG_KEY_MAX_NAMED = "set.max_named_seconds_after_serve"
 
 
 class SetContactError(Exception):
@@ -133,6 +167,7 @@ class SetContactResult:
     reversals: tuple[Reversal, ...] = ()
     other_frame: Optional[int] = None
     other_track: Optional[int] = None
+    named_by_ball: bool = False
 
 
 class SetContactDetector:
@@ -148,6 +183,13 @@ class SetContactDetector:
         self._max_below = _read_number(config, CONFIG_KEY_MAX_BELOW)
         self._max_offset = _read_number(config, CONFIG_KEY_MAX_OFFSET)
         self._max_short = _read_number(config, CONFIG_KEY_MAX_SHORT_OF_NET)
+        self._min_named = _read_number(config, CONFIG_KEY_MIN_NAMED)
+        self._max_named = _read_number(config, CONFIG_KEY_MAX_NAMED)
+        if not self._min_named < self._max_named:
+            raise SetContactError(
+                f"{CONFIG_KEY_MIN_NAMED} ({self._min_named:g}) must be below "
+                f"{CONFIG_KEY_MAX_NAMED} ({self._max_named:g})"
+            )
 
     def detect(self, dataset: Dataset) -> SetContactResult:
         """Find the setter's contact in one clip."""
@@ -164,12 +206,12 @@ class SetContactDetector:
             for player in dataset.players
             if player.team is team.side and player.role is PlayerRole.SETTER
         ]
-        if len(setters) != 1:
+        if len(setters) > 1:
             return _unresolved(
                 f"{len(setters)} analysed-side tracks are marked SETTER; FR-10 "
                 f"names exactly one when it resolves"
             )
-        setter = setters[0]
+        setter = setters[0] if setters else None
         times = {frame.index: frame.timestamp for frame in dataset.frames}
         if dataset.serve_contact not in times:
             return _unresolved(f"serve contact frame {dataset.serve_contact} is not in this clip")
@@ -185,7 +227,10 @@ class SetContactDetector:
                 setter=setter,
             )
 
-        boxes = {o.frame_index: o.bounding_box for o in dataset.observations_for_track(setter)}
+        boxes = (
+            {} if setter is None
+            else {o.frame_index: o.bounding_box for o in dataset.observations_for_track(setter)}
+        )
         reversals = [
             self._place(reversal, boxes, times) for reversal in self._reversals(path, times)
         ]
@@ -206,18 +251,53 @@ class SetContactDetector:
         other = self._other_at_hands(dataset, team.side, reversals, times)
         if other is not None:
             frame, track, short = other
+            after = times[frame] - start
+            whose = (
+                "FR-10 named no setter" if setter is None
+                else f"never at FR-10's setter's (track {setter})"
+            )
+            if self._min_named <= after <= self._max_named:
+                return SetContactResult(
+                    is_resolved=True,
+                    notes=(
+                        f"the ball turns at frame {frame} at the hands of track {track}, "
+                        f"{short:.2f} m short of the net, {after:.2f} s after serve contact, "
+                        f"and {whose}: the ball names "
+                        f"track {track} the setter; reversals {listed}",
+                    ),
+                    set_contact=frame,
+                    setter_touched=True,
+                    setter_track=track,
+                    reversals=tuple(reversals),
+                    other_frame=frame,
+                    other_track=track,
+                    named_by_ball=True,
+                )
             return SetContactResult(
                 is_resolved=False,
                 notes=(
                     f"the ball turns at frame {frame} at the hands of track {track}, "
-                    f"{short:.2f} m short of the net, and never at the setter's "
-                    f"(track {setter}): another player set, or the setter is "
-                    f"misnamed; reversals {listed}",
+                    f"{short:.2f} m short of the net, {after:.2f} s after serve contact "
+                    f"(outside the {self._min_named:g}-{self._max_named:g} s in which the "
+                    f"ball names the setter), and "
+                    + (
+                        "FR-10 named no setter, so the set is given to nobody; "
+                        if setter is None
+                        else f"never at the setter's (track {setter}): another player "
+                        f"set, or the setter is misnamed; "
+                    )
+                    + f"reversals {listed}",
                 ),
                 setter_track=setter,
                 reversals=tuple(reversals),
                 other_frame=frame,
                 other_track=track,
+            )
+        if setter is None:
+            return _unresolved(
+                f"FR-10 named no setter, and the ball turns at no other analysed "
+                f"player's hands near the net: reversals {listed}",
+                reversals=tuple(reversals),
             )
         unseen = [reversal.frame_index for reversal in reversals if not reversal.setter_seen]
         if unseen:
@@ -355,10 +435,35 @@ def apply_set_contact(dataset: Dataset, result: SetContactResult) -> Dataset:
     """Return a copy of the dataset with ``set_contact`` and ``setter_touched`` set.
 
     Unresolved clears both: a value from an earlier run would be a claim this
-    run did not make.
+    run did not make. When the ball named the setter, the SETTER role moves to
+    his track and every other analysed-side SETTER becomes UNKNOWN, so the
+    stages after this one read the player who set; a named track that is not
+    an analysed-side player, or is the libero, leaves the roles as they are.
     """
+    players = dataset.players
+    team = dataset.analysed_team()
+    side = None if team is None else team.side
+    named = next((p for p in players if p.track_id == result.setter_track), None)
+    if (
+        result.named_by_ball
+        and named is not None
+        and named.team is side
+        and side is not None
+        and named.role is not PlayerRole.LIBERO
+    ):
+        players = [
+            dataclasses.replace(player, role=PlayerRole.SETTER)
+            if player.track_id == result.setter_track
+            else dataclasses.replace(player, role=PlayerRole.UNKNOWN)
+            if player.team is side and player.role is PlayerRole.SETTER
+            else player
+            for player in players
+        ]
     return dataclasses.replace(
-        dataset, set_contact=result.set_contact, setter_touched=result.setter_touched
+        dataset,
+        set_contact=result.set_contact,
+        setter_touched=result.setter_touched,
+        players=players,
     )
 
 

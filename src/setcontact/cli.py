@@ -10,8 +10,8 @@ role (``python -m src.setter --write``) and FR-3's ``frames[].ballPosition``
 (``python -m src.detect --ball --write``). ``--write`` writes it back with
 ``setContact`` and ``setterTouched`` set (schema 0.4.0).
 
-Exit codes follow the other stages: 0 when it decided (a contact, or none by
-the setter), 2 when the file was read and it could not decide, 1 when the file
+Exit codes follow the other stages: 0 when it decided (a contact, none by
+the setter, or a setter named by the ball), 2 when the file was read and it could not decide, 1 when the file
 or the config would not load or the dataset has no analysed team.
 """
 
@@ -44,6 +44,7 @@ def describe(result: SetContactResult) -> dict[str, Any]:
         "setterTrack": result.setter_track,
         "otherFrame": result.other_frame,
         "otherTrack": result.other_track,
+        "namedByBall": result.named_by_ball,
         "reversals": [
             {
                 "frame": reversal.frame_index,

@@ -252,6 +252,12 @@ features:
   # The net distance is the median of the setter's court positions from this
   # long before the set contact (frame -17 at 30 fps, the study's)...
   distance_window_start_seconds: 0.567
+  # When that window holds too few of the setter's observations, the earlier
+  # window from this long before the contact to the start above is used and
+  # flagged "early" (2026-12-20). Measured on 56 USA sets with both: the early
+  # median differs by -0.76 to +0.35 m between the quartiles, 4.3 m at most.
+  # Starting value: one second, the window FR-32 poses.
+  early_window_start_seconds: 1.0
   # ...to this long before it (frame -10): before the jump, which moves the
   # projected feet metres.
   distance_window_end_seconds: 0.333
@@ -321,6 +327,15 @@ set:
   # was taken 4.13 m or less short (USA - Bulgaria rally_0065); passes and digs
   # on clips checked as no setter contact lie 3.44 m or more. Starting value.
   max_short_of_net_metres: 4.2
+  # With no reversal at FR-10's setter's hands, the first at another analysed
+  # player's hands near the net names him the setter when it comes this many
+  # seconds after serve contact or more, and at most the max (2026-12-20).
+  # Measured on the training matches: the 16 such reversals at the reviewed
+  # set lie 2.13-2.90 s after the serve; passes on no-contact clips 0.60 and
+  # 1.00 s, later touches 3.10 s and beyond. Starting values; the upper gap
+  # is narrow.
+  min_named_seconds_after_serve: 1.5
+  max_named_seconds_after_serve: 3.0
 
 serve:
   # A server is off the floor when his box's foot edge sits more than this many

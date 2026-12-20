@@ -221,6 +221,7 @@ def summary(**changes: Any) -> dict[str, Any]:
         "set_contact": 194,
         "net_distance": NET,
         "lateral_position": LATERAL,
+        "position_window": "regular",
         **{key: 1.0 for key in CONFIDENCE_PARTS},
     }
     base.update(changes)
@@ -703,7 +704,9 @@ def test_a_clip_with_a_position_exits_zero_with_the_zone_and_its_confidence(rall
     assert result["clip"] == str(rally.clip.resolve())
     assert result["frames"] == [15, 404]
     assert result["setContact"] == rally.summary["set_contact"]
-    assert result["setterPosition"] == {"netDistance": NET, "lateralPosition": LATERAL}
+    assert result["setterPosition"] == {
+        "netDistance": NET, "lateralPosition": LATERAL, "window": "regular",
+    }
     assert result["zone"] == LEFT
     assert result["confidence"] == 0.45
     expected = mix(model_probabilities(NET, LATERAL), RULE_DISTRIBUTION, COACH_WEIGHT)
@@ -715,14 +718,17 @@ def test_a_clip_with_a_position_exits_zero_with_the_zone_and_its_confidence(rall
 
 
 def test_a_stopped_chain_exits_two_with_its_reason_and_no_zone(rally, capsys):
-    rally.summary = summary(setter_track=None, net_distance=None, lateral_position=None, set_contact=None)
+    rally.summary = summary(
+        setter_track=None, net_distance=None, lateral_position=None, set_contact=None,
+        position_window=None,
+    )
     assert run(rally) == 2
     result = json.loads(capsys.readouterr().out)
     assert result["zone"] is None
     assert result["confidence"] is None
     assert result["reason"] == "no setter named (FR-10)"
     assert result["setContact"] is None
-    assert result["setterPosition"] == {"netDistance": None, "lateralPosition": None}
+    assert result["setterPosition"] == {"netDistance": None, "lateralPosition": None, "window": None}
     assert "confidenceParts" not in result
 
 
@@ -883,12 +889,20 @@ def test_the_rerun_s_parts_are_the_ones_used(rally, capsys):
 
 
 def test_the_rerun_s_position_and_zone_are_the_ones_used(rally, capsys):
-    rally.answers = [stale(), summary(clip_id=f"{CLIP_GROUP}/rally_0042", net_distance=1.2, lateral_position=8.0, set_contact=201)]
+    """The stale summary's window is "regular"; the rerun's "early" must be the one shown."""
+    rally.answers = [
+        stale(),
+        summary(
+            clip_id=f"{CLIP_GROUP}/rally_0042", net_distance=1.2, lateral_position=8.0,
+            set_contact=201, position_window="early",
+        ),
+    ]
+    assert rally.answers[0]["position_window"] != rally.answers[1]["position_window"]
     run(rally)
     result = json.loads(capsys.readouterr().out)
     assert result["zone"] == RIGHT
     assert result["setContact"] == 201
-    assert result["setterPosition"] == {"netDistance": 1.2, "lateralPosition": 8.0}
+    assert result["setterPosition"] == {"netDistance": 1.2, "lateralPosition": 8.0, "window": "early"}
 
 
 def test_a_rerun_still_missing_a_part_is_used_and_not_rerun_again(rally, capsys):
@@ -1083,3 +1097,30 @@ def test_without_opencv_and_without_last_main_exits_one_naming_the_fix(rally, mo
     assert captured.out == ""
     assert captured.err.strip() == f"error: {OPENCV_MESSAGE}"
     assert rally.calls == []
+
+
+# ----------------------------------------------------------------------------
+# The setter position's window (FR-33's fallback, 2026-12-20)
+# ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("window", ["regular", "early"])
+def test_the_setter_position_says_which_window_it_came_from(rally, capsys, window: str):
+    rally.summary = summary(clip_id=f"{CLIP_GROUP}/rally_0042", position_window=window)
+    assert run(rally) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["setterPosition"]["window"] == window
+    assert result["setterPosition"]["netDistance"] == NET
+
+
+def test_an_early_window_position_still_predicts_a_zone(rally, capsys):
+    """The flag is reported, not acted on: the zone is the one the same position
+    gives from the regular window."""
+    rally.summary = summary(clip_id=f"{CLIP_GROUP}/rally_0042", position_window="regular")
+    run(rally)
+    regular = json.loads(capsys.readouterr().out)
+    rally.summary = summary(clip_id=f"{CLIP_GROUP}/rally_0042", position_window="early")
+    run(rally)
+    early = json.loads(capsys.readouterr().out)
+    assert early["zone"] == regular["zone"]
+    assert early["confidence"] == regular["confidence"]

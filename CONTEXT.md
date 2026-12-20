@@ -324,8 +324,9 @@ src/
                      + ConfigLike + SetContactError + apply_set_contact;
                      the ball's lowest point at the setter's hands;
                      another player at the ball near the net makes it
-                     unresolved (2026-12-16)                             398
-    cli.py           main + describe; --write; the composition root      110
+                     unresolved (2026-12-16); the ball names the
+                     setter 1.5-3.0 s after the serve (2026-12-20)       503
+    cli.py           main + describe; --write; the composition root      111
     README.md                                                             61
   serve/             DONE — ServeDetector (FR-29), added 2026-12-12
     __init__.py      exports the stage and its vocabulary                 19
@@ -359,7 +360,9 @@ src/
     extractor.py     FeatureExtractor + FeatureResult + ConfigLike
                      + FeatureError; the setter's net distance and
                      floor-projected shoulder line before the set;
-                     his lateral position (2026-12-19)                   369
+                     his lateral position (2026-12-19); an earlier
+                     window when the regular one is short
+                     (2026-12-20)                                        411
     cli.py           main + describe; the composition root                88
     README.md                                                             48
   classify/          DONE — DirectionClassifier (FR-34), added 2026-12-19
@@ -415,10 +418,14 @@ tools/
                      frames and 26 contact clips in data/derived/labelling
                      (2026-12-19)                                            386
   label_test_set.py  the local page for labelling the held-out Japan - USA
-                     set directions (2026-12-20)                             210
+                     set directions (2026-12-20); its page takes a
+                     title, key and download name since 2026-12-20         234
+  label_training_set.py  the same page for the 175 training rallies with
+                     no approved direction, USA matches first; downloads
+                     training_labels.csv (2026-12-20)                        130
   analyse_rally.py   FR-21: one clip in, a zone and a confidence out
                      (2026-12-19); logistic model blended with the
-                     coach's rules (2026-12-20)                              226
+                     coach's rules (2026-12-20)                              227
   evaluate_test.py   the held-out Japan - USA evaluation, run once; refuses
                      uncommitted inputs, records checksums (2026-12-20)      271
   evaluate_blend.py  the 90 held out by match: ridge, logistic, logistic
@@ -435,7 +442,7 @@ tools/
                      proposes in clips.csv's proposed and
                      proposed_direction columns; shrinks frames wider
                      than sampling.max_frame_width_pixels first, its
-                     size read off the decoded frame                     563
+                     size read off the decoded frame                     628
   track_players.py   FR-4 -> FR-6/7 -> FR-2 on consecutive frames, measures
                      torso colour, writes a detections file for FR-5;
                      --tracks writes FR-5's tracks for FR-8;
@@ -450,31 +457,32 @@ tests/                               tests  lines
   test_setter.py                       139   1377
   test_rotation_fixture.py             154    338
   test_teams.py                        123   1142
-  test_config.py                       151    502
+  test_config.py                       158    509
   test_attack.py                       206   1128
   test_court.py                        364   2361
   test_calibration.py                   99   1051
   test_clip.py                          61    535
   test_serve.py                        244   1773
-  test_setcontact.py                   220   1664
+  test_setcontact.py                   319   2512
   test_ball.py                         233   2196
-  test_run_corpus.py                236   2979
+  test_run_corpus.py                   252   3127
   test_detect.py                        90    863
   test_conventions.py                   53    592
   test_notation.py                      28     78
   test_dataset.py                      132    937
   test_pose.py                         121   1143
-  test_features.py                     249   1264
+  test_features.py                     388   1532
   test_motion.py                         4     53
   test_pose_review.py                    7     57
   test_classify.py                  458   3255
   test_evaluate_contacts.py             61    556
   test_labelling.py                    130    878
   test_evaluate_labels.py              108    941
-  test_analyse_rally.py                120   1085
+  test_analyse_rally.py                123   1126
   test_evaluate_blend.py                27    352
   test_evaluate_test.py                164    952
-  test_label_test_set.py                51    515
+  test_label_test_set.py                67    643
+  test_label_training_set.py            79    567
   test_coach.py                        122    668
   test_court_images.py                  11    191
   fixtures/
@@ -496,7 +504,7 @@ requirements.txt     the partial pip freeze — iniconfig, packaging, pluggy,
                      2026-12-10. See section 7
 ```
 
-**5203 tests, all passing.** Without OpenCV: **5091 pass and 112 skip, no
+**5558 tests, all passing.** Without OpenCV: **5446 pass and 112 skip, no
 failures and no collection errors** — checked by uninstalling it, not by reading
 the code. Both runs in `.venv`, now a native arm64 Python 3.12.
 
@@ -679,7 +687,7 @@ including `calibrated`, `courtLines`, `rotation` and `serveContact`; exit 0 read
 
 ## 5. Config keys
 
-All 96 tunable values resolve from `config/default.yaml` (NFR-R4). No numeric
+All 99 tunable values resolve from `config/default.yaml` (NFR-R4). No numeric
 literals in stage code. The loader is `src/config`.
 
 A key set to `null` is declared but not set: reading it raises
@@ -749,6 +757,7 @@ namespace is detection tuning, not geometry.
 | `pose.min_box_overlap` | SetterPose | 0.5 |
 | `features.distance_window_start_seconds` | FeatureExtractor | 0.567 |
 | `features.distance_window_end_seconds` | FeatureExtractor | 0.333 |
+| `features.early_window_start_seconds` | FeatureExtractor | 1.0 |
 | `features.min_distance_frames` | FeatureExtractor | 3 |
 | `features.shoulder_end_seconds` | FeatureExtractor | 0.1 |
 | `features.shoulder_window_seconds` | FeatureExtractor | 0.25 |
@@ -768,6 +777,8 @@ namespace is detection tuning, not geometry.
 | `set.max_below_box_top` | SetContactDetector | 0.35 |
 | `set.max_frame_offset_seconds` | SetContactDetector | 0.1 |
 | `set.max_short_of_net_metres` | SetContactDetector | 4.2 |
+| `set.min_named_seconds_after_serve` | SetContactDetector | 1.5 |
+| `set.max_named_seconds_after_serve` | SetContactDetector | 3.0 |
 | `serve.min_jump_box_heights` | ServeDetector | 0.15 |
 | `serve.standing_window_seconds` | ServeDetector | 1.0 |
 | `serve.max_take_off_metres` | ServeDetector | 2.0 |
@@ -788,7 +799,7 @@ namespace is detection tuning, not geometry.
 | `attack.max_below_box_top` | AttackDetector | 0.35 |
 | `attack.max_short_of_net_metres` | AttackDetector | 1.0 |
 
-`python -m src.config` prints this from the file: **96 keys declared, 4 not
+`python -m src.config` prints this from the file: **99 keys declared, 4 not
 set.** `tests/test_config.py` pins the table and derives both counts from it, so
 a key added without updating the table fails rather than drifting.
 
@@ -1018,6 +1029,8 @@ used to say FR-2's output went to FR-5 with no conversion at all.)
 | **The evaluation table's setter position is measured by one rule for all 90 rows, every value measured** | the developer's choice 2026-12-19 over keeping the study's values, though it lowers the score (section 7): `tools/export_reviewed.py` applies the flight-90 study's footpoint rule with the court bounds dropping each candidate box before the best match is chosen (where a far-side blocker's box won, the study lost the frame), and lends a fixed-camera match's medoid transform (every calibrated clip's corners within 10 px of the median: Japan - Oman, USA - Bulgaria) to a clip without one. `position_source` records own / match <clip> / missing: 73 own, 4 match, 13 missing. `position` 40/90, `both` and `both_missing` 40/90, distance 39, majority 39; the study's 43/90 owed part of its lead to the median fill |
 | **Pose and contact timing are evaluated apart from the direction, against hand labels** | the external review's main point and the developer's go-ahead 2026-12-19: the direction score cannot say how well keypoints or the contact are found. Contact: `tools/evaluate_contacts.py` against the 90 reviewed frames (proposed by a ball-based screen and watched, not corrected, so not independent of FR-3's ball) and 24 no-contact clips. Hand labels by the developer on a local page (`tools/labelling.py`, footage kept on the machine): 60 setter frames from FR-32's output (only the USA matches reach it), 15 per match and kind (at contact, 0.5 s before), eight joints; and the first ball-hand contact frame on the 26 reviewed sets FR-30 also found, in a 31-frame window drawn at random around both answers. **Scoring fixed before any label**: a keypoint is correct within 20% of the setter's torso length (shoulder midpoint to hip midpoint, from the labels), with per-joint pixel error and the share of visible joints FR-32 detects; contact as frames from the developer's mark, for FR-30 and the reviewed frames both |
 | **Japan - USA (VNL 2026 final) is the held-out test set** | decided by the developer 2026-12-19, before any of its clips exist, chosen over Japan - France (black against white jerseys, which FR-8 cannot separate by hue). Rules fixed now: its clips are imported as their own match and never added to `corpus/reviewed_features.csv` or used to choose a feature, threshold, window or model; their directions are labelled and frozen before any model result on them is looked at; the model is the one in force when the labels are frozen, and it is evaluated on them once. A first 5-10 clips check that the pipeline calibrates and separates the teams (USA in white, libero navy; Japan in red), which needs no label and no prediction. Noted: USA plays in three of the four matches, with the same setter, so it tests a new opponent and venue more than a new setter |
+| **The ball names the setter, 1.5-3.0 s after the serve** | the developer's go-ahead 2026-12-20 after the coverage diagnosis: with no reversal at FR-10's setter's hands, the first at another analysed non-libero player's hands near the net, between `set.min_named_seconds_after_serve` (1.5) and `set.max_named_seconds_after_serve` (3.0) after serve contact, names him the setter; `apply_set_contact` moves the SETTER role. Reverses, inside that window, 2026-12-16's "another player at the ball is a doubt". Measured on the training matches before building: the 16 such reversals at the reviewed set lie 2.13-2.90 s after the serve; passes on no-contact clips at 0.60 and 1.00 s, later touches at 3.10 s and beyond; the upper gap is narrow. Rerun on the three training matches: labelled sets reaching a setter position 29 -> 41 of 96; 19 clips named by the ball, every set within 4 frames of the reviewed contact; no other summary field changed on any clip; no no-contact reference clip gains a set. Japan - USA not rerun for this. **Extended the same day, by the developer's choice to focus on the USA matches (closer to Japan - USA): the rule also runs when FR-10 named nobody** (a lead under `setter.ambiguity_margin`): any analysed non-libero player at the ball in the window is named; outside it the result is unresolved, never "no setter contact". USA matches rerun: 11 clips named, 5 of the 7 labelled ties, each within 2 frames of the reviewed contact; labelled USA sets reaching a position 41 -> 44 of 66 (0002 and 0047 named but without a position, FR-33's short-track problem); nothing else moved; no false set |
+| **FR-33 falls back on an earlier window when the regular one is short** | the developer's choice of option A, 2026-12-20, after fix 1: where fewer than `features.min_distance_frames` (3) of the setter's observations lie 0.567-0.333 s before the contact, the net distance and lateral position are the medians over 1.0-0.567 s before it (`features.early_window_start_seconds`), flagged `position_window` "early" in the summary and `corpus_run.csv`. Measured before building, on 56 sets with both windows: the early window reads a median -0.01 m from the regular one (IQR -0.76 to +0.35 m, at most 4.3 m). USA matches rerun: labelled sets reaching a position 44 -> 49 of 66 (0087, 0002, 0036, 0050, 0118), 7 clips flagged early, no regular-window position and no other summary field moved. 4 short-window sets have no early observations either (0044, 0047, 0112, 0151): FR-5 hands the setter's id to a teammate near the net. Japan - USA not looked at |
 | **The coach's rules are data, blended with the model, and fixed before the held-out evaluation** | the developer's idea and choices 2026-12-20: situations a coach knows (a setter on the 3 m line rarely sets the middle: LEFT 0.5, MIDDLE 0.1, RIGHT 0.4) as rules in `corpus/coach_rules.csv`, a CSV since PyYAML may only be used by the config loader; weights in any scale, normalised, so no tolerance on their sum; a rule fires when every feature it bounds is measured and in range (min included, max excluded); fired rules averaged; no rule fired gives no prior, so the rules never pull every rally towards a default. Blend 0.3 rules, 0.7 model, the weight not tuned. The rules and the weight are written from coaching experience and committed before the Japan - USA evaluation, which then runs the model alone and with the rules, both declared beforehand. `python -m src.coach --table` counts each rule's reach on a table without showing any direction |
 | **FR-34 gains a logistic estimator; the runner blends it with the coach's rules** | the developer's choice 2026-12-20 (option b, over normalising the ridge's scores): class-balanced multinomial logistic regression on the ridge's own inputs, fills, scaling and class weights, L2 penalty `classify.logistic_penalty` 1.0 (textbook default) on the weights, intercepts unpenalised and LEFT's fixed at zero, Newton's method (`classify.logistic_max_iterations` 50, `classify.logistic_tolerance` 1e-9). `blend` = 0.7 model + 0.3 rules (`classify.coach_weight`) where a rule fires; FR-34 takes the rules' distribution as data, so it imports no other stage. The runner's model part of the confidence is now the blended probability of the zone. The ridge is unchanged and reproduces the study. On the 90, held out by match, information only: ridge 40, logistic 39, logistic with the rules 39 (the rules fire on 10, change 2: USA - Bulgaria 0065 to a correct RIGHT, 0047 from a correct MIDDLE to RIGHT). Nothing chosen from these |
 | **The rally runner (FR-21) predicts with the position model and reports the smallest confidence along the chain** | the developer's choices 2026-12-19: FR-34's `position` set (40/90 held out, the only before-contact set above always-MIDDLE), fitted by FR-34's new `fit` on all 90 reviewed sets (reversing "trains no model outside the evaluation"); confidence the minimum of FR-6/7, FR-8, FR-29, FR-10 and the model's held-out precision for the predicted zone (RIGHT 0.30: 3 of the 10 sets the evaluation called RIGHT went right). FR-5's confidence is left out (0.000 on every clip, section 7), FR-4's only gates FR-6/7, FR-30, FR-31 and FR-33 compute none. No zone when the chain stops before the setter's position (exit 2, with the reason). In `tools/analyse_rally.py`, a layer over `run_corpus.run_clip`, because a `src/` component may not import another stage |
@@ -1283,7 +1296,11 @@ which describe the retired libero-and-slots method and are kept as history.
 | **FR-31's zone uses an airborne attacker's feet** | labels near a zone line | they project away from the camera and sideways from its line by about an eighth, so a hitter 0.4 m inside a boundary can read across it (0101, 2.50 m, LEFT). The camera recovery would correct it |
 | `attackContact` and `attackTrack` are read with `int()`; `attackZone`'s value is not checked; `io.describe` omits `attackTrack` | the reader | as `setContact`; found by the test-author, not acted on |
 | One track seen twice in a frame at the same offset: the first listed observation's zone wins | FR-31 | undocumented and untested; FR-5 gives one observation per track per frame |
-| **175 usable training rallies have no approved direction** | the evaluation set's size | found 2026-12-20: of the 487 training-match clips, 216 are near serves and 271 far serves, of which 96 have an approved direction (the developer's setter-pose review saw only rallies its ball screen proposed). **Decided by the developer 2026-12-20: a labelling page for the 175, as for Japan - USA, after the held-out evaluation.** A new label also needs a setter position; the pipeline reaches the set on 41 of the 271 |
+| **Where the pipeline loses the 96 labelled training sets** | the pipeline's coverage (18 of 61 on the held-out match) | diagnosed 2026-12-20 on the training matches only, by the developer's request; nothing on Japan - USA. 29 reach a setter position. **FR-29, 26**: 25 Japan - Oman (no far jump and no serve flight seen; its server is under `detector.min_box_height_pixels`), 1 USA - Bulgaria. **FR-30 undecided, 23**: in 18 the reversal it found is within 5 frames of the reviewed contact, so the set was found and only its setter is in doubt: another analysed track has the ball in 19 (7 after FR-10's setter track ended before the set, 12 with it running, 2-7 m from the ball: the wrong player named, or FR-5 handing the setter's id to a teammate), the setter unseen at the reversal in 4. **FR-10, 7**: every one a lead under `setter.ambiguity_margin` 0.5 m (0.07-0.43 m). **No calibration, 6** (5 Japan - Oman). **FR-30 no setter contact, 3** (wrong: all labelled sets). **FR-33, 2**. The ball at a player's hands near the net names the setter in most FR-30 and FR-10 losses (up to about 25 of 67), the single largest lever; FR-29 on Japan - Oman is the next |
+| **A ball-named setter's FR-33 position can be implausible** | FR-33, the features | of the 12 labelled sets newly reaching a position, three read 7.58, 7.11 and -2.52 m from the net (0116, 0123, 0064) though the ball turned at their hands 0.9-1.8 m short or past it: FR-33 measures 0.567-0.333 s before contact, when that track may be elsewhere or airborne. Not checked by eye |
+| The runner keeps FR-10's confidence after the ball overrules it | the rally runner's confidence | found by the test-author 2026-12-20. `corpus_run.csv` gained a `setter_named_by_ball` column with FR-33's early window (this row said it had none) |
+| **Early-window positions can be far from the net** | FR-33, the features | of the 7 early positions on the USA matches, 0118 reads 7.21 m, 0115 6.81 m and 0050 4.28 m short of the net, 0.5-1 s before the contact, when the setter may still be running in. Not checked by eye |
+| **175 usable training rallies have no approved direction** | the evaluation set's size | found 2026-12-20: of the 487 training-match clips, 216 are near serves and 271 far serves, of which 96 have an approved direction (the developer's setter-pose review saw only rallies its ball screen proposed). **Decided by the developer 2026-12-20: a labelling page for the 175, as for Japan - USA, after the held-out evaluation.** Built 2026-12-20 (`tools/label_training_set.py`): 161 far serves and the 14 `CHECK:` clips the run never reached, played whole. A new label also needs a setter position; the pipeline reaches the set on 41 of the 271. **Labelled by the developer 2026-12-20** (`corpus/training_labels.csv`): 59 directions (28 LEFT, 15 MIDDLE, 16 RIGHT), 19 no set, 11 another setter, 86 excluded (55 serve errors, 28 near serves the near-serve check missed: 18 Japan - Oman, 7 USA - Brazil, 3 USA - Bulgaria; 3 not hand sets). The 59 copied into `clips.csv`'s `set_direction` by the developer's decision (`labelled_on` 2026-12-20): 155 approved directions, 55 MIDDLE, 50 LEFT, 50 RIGHT. 62 labelled training sets now reach a setter position (13 of the new); 4 new ones are whole clips the run never reached. The training table (`corpus/reviewed_features.csv`) is unchanged |
 | **Clips where the near team serves are not analysed** | training data volume | 127 of 295, by the developer's decision 2026-12-15 (flag and skip). Analysing the far, receiving team instead would reverse section 1 and touch FR-8, FR-10, FR-29, FR-30 |
 | **FR-6/7 checks a held-out line at its detected ends** | FR-6/7 confidence | the ends can run past the side lines (to x=0 on some far baselines), where a small tilt is largest. Measured with the old FR-4 angle: checking between the side lines instead resolved 75 Japan - Oman clips rather than 65 and lost rally_0111; not remeasured since |
 | **Japan - Oman: 30 clips still uncalibrated** | those clips | 19 refused by FR-4 (mostly the split-sample check on a far attack line seen in under 60% of frames, rally_0029), the rest a missing line or a held-out line over 0.25 m. rally_0144 resolved only with the old angle: flat fragments of the far baseline outside the court outvote the lean |
@@ -1498,6 +1515,12 @@ being asked.
 | 2026-12-11 | **Committed and pushed as `cc032a2`** by the developer: FR-8, the libero and floor-wiper decisions, and this file. Without the `Co-Authored-By` trailer; see section 7. Suite rerun on the commit: 1325 passed. |
 | 2026-12-14 | **Committed and pushed as `42a7eab`** by the developer: FR-9's serve-receive extension, FR-10 with the runner veto, FR-29, schema 0.3.0, FR-2's far margin. Without the `Co-Authored-By` trailer; see section 7. |
 | 2026-12-14 | **Committed as `a84c591`** by the developer: FR-5's far colour and confirmed-only continuations, FR-8's past-a-team colour, FR-10 rebuilt on movement, FR-4's median-fitted lines, FR-29's choice among jumps, FR-3, FR-30 and schema 0.4.0. Without the `Co-Authored-By` trailer, the sixth such commit. |
+| 2026-12-20 | **The developer's labels for the 175 training rallies** (`corpus/training_labels.csv`): 59 directions copied into `corpus/clips.csv` (only `set_direction`, `labelled_by`, `labelled_on` changed, on those 59 rows); 155 approved directions in all. Section 7. |
+| 2026-12-20 | **The labelling page for the 175 training rallies built** (`tools/label_training_set.py`), by the developer's request: training-match rallies with no approved direction, not marked unusable and not flagged as near serves (161), and the 14 `CHECK:` clips the run has no row for, played from frame 0 and marked "whole clip"; USA - Brazil 43, USA - Bulgaria 69, Japan - Oman 63, USA matches first. No pipeline output shown; downloads `training_labels.csv`; nothing written to `clips.csv`. `tools/label_test_set.py`'s `page()` takes title, heading, intro, storage key and download name (the held-out page regenerated byte-identical, then changed only by the whole-clip marker). `tests/test_label_training_set.py` (79) and `test_label_test_set.py` 51 -> 67 by the test-author agent; it found the frame check's docstring overclaiming (fixed) and placeholders that could be substituted twice and `</script>` unescaped in a page value (not reachable with current ids). 12 mutations all killed. **5558 tests passing** (5446 + 112 skipped without OpenCV). Not committed. |
+| 2026-12-20 | **FR-33 measures the setter's position over an earlier window when the regular one holds too few observations** (fix 2, option A), by the developer's choice. 1 key, `features.early_window_start_seconds` 1.0 (99 keys, 4 unset); `position_window` in FR-33's result, CLI and the runner's summary, and two `corpus_run.csv` columns, `position_window` and `setter_named_by_ball`. USA matches rerun: labelled USA sets reaching a position 44 -> 49 of 66, 7 early positions, nothing else moved (section 6). `tests/test_features.py` 249 -> 388, `test_run_corpus.py` 252, `test_config.py` 158, `test_analyse_rally.py` 123 by the test-author agent. 9 mutations all killed. **5463 tests passing** (5351 + 112 skipped without OpenCV). Not committed. |
+| 2026-12-20 | **The ball also names the setter when FR-10 named nobody** (FR-30), by the developer's choice of fix 1 after refocusing on the USA matches. No new key. USA matches rerun (forced; summaries are keyed by config only): 11 clips named, labelled USA sets reaching a position 41 -> 44 of 66, no false set, nothing else moved. The Japan - Oman larger ball pass was built, tried on one clip (ball coverage 6% -> 28%, still no serve: FR-29's ball rule also needs the far server FR-2 drops) and removed. `tests/test_setcontact.py` 293 -> 319 by the test-author agent; it found two stale docstrings (fixed). 5 mutations all killed after one survivor (untracked observations) was closed. **5306 tests passing** (5194 + 112 skipped without OpenCV). Not committed. |
+| 2026-12-20 | **The ball names the setter** (FR-30, `src/setcontact/`), by the developer's go-ahead after the coverage diagnosis. 2 `set.*` keys (98 keys, 4 unset). Training matches rerun from the cache: labelled sets reaching a setter position 29 -> 41 of 96, 19 clips named by the ball (all within 4 frames of the reviewed contact), nothing else moved, no false set on the no-contact clips; 14 new proposed directions in `clips.csv`. `tests/test_setcontact.py` (293), `test_run_corpus.py` (238), `test_config.py` (157) by the test-author agent; it found stale docstring passages, no `namedByBall` in the CLI summary and an unguarded role move (fixed), and the two items left open in section 7. 10 mutations all killed. **5280 tests passing** (5168 + 112 skipped without OpenCV). Not committed. |
+| 2026-12-20 | **The held-out Japan - USA evaluation, run once** (`corpus/test_evaluation.json`, commit `7b24f4d`). 61 rallies labelled LEFT 26, MIDDLE 17, RIGHT 18; the pipeline reaches a setter position on 18 (stopped: set contact undecided 15, no serve 13, no setter 5, no setter contact 4, no calibration 4, no position 2). Logistic, logistic with the coach's rules and ridge give identical predictions: **end to end 6/61 (10%, 95% 5-20%), model only 6/18 (33%, 16-56%)**; always MIDDLE 3/61 and 3/18. The rules fired on 1 reached rally and changed nothing. The 18 reached are 9 LEFT, 6 RIGHT, 3 MIDDLE, where the 90 are mostly MIDDLE; the models predicted MIDDLE 9, LEFT 7, RIGHT 2. Chance on three classes is 33%. |
 | 2026-12-20 | **The held-out evaluation tool built** (`tools/evaluate_test.py`), declared before it is run: the rallies labelled LEFT, MIDDLE or RIGHT, four predictors trained on the 90 (logistic and logistic with the rules, the declared comparison; ridge, the runner's model when the labels were frozen; always the majority), end to end and model only with 95% Wilson intervals. Refuses uncommitted labels, rules, training table, config or model code; records the commit and four checksums; refuses labels outside the match, in the training table, empty, repeated or padded. `tests/test_evaluate_test.py` (164) by the test-author agent on synthetic data only; it found the training table and run file unrecorded, non-finite cells, and unchecked held-out rules (all fixed). 8 mutations all killed after one survivor was closed. **5203 tests passing** (5091 + 112 skipped without OpenCV). Not committed, not yet run. Also decided: no `Co-Authored-By` trailer (section 7). |
 | 2026-12-20 | **FR-34's logistic estimator and the blend with the coach's rules built**, by the developer's choice of option b. 4 `classify.*` keys (96 keys, 4 unset). `tools/analyse_rally.py` now predicts with the logistic `position` model blended with `corpus/coach_rules.csv` (the developer's three rules: attack_line, pushed_to_left, pushed_to_right), confidence part `zone_probability`; on rally_0031 RIGHT 0.372 (the developer's MIDDLE), no rule fired. `tools/evaluate_blend.py` reports the 90 (40, 39, 39). `tests/test_classify.py` (458, with an independent gradient-descent reference for the logistic fit), `tests/test_analyse_rally.py` (120), `tests/test_evaluate_blend.py` (27), `tests/test_config.py` (155) by the test-author agent; it found no behaviour bug, a message with awkward wording (fixed) and two names not exported (fixed). 13 mutations all killed. **5039 tests passing** (4927 + 112 skipped without OpenCV). Not committed. |
 | 2026-12-20 | **FR-35, the coach's rules, built** (`src/coach/`), the format first, by the developer's request; the blend with the model is next. `corpus/coach_rules.csv` header only, for the developer to fill. The developer's labels for the held-out set arrived: `corpus/test_labels.csv`, 117 of 118 (26 LEFT, 17 MIDDLE, 18 RIGHT, 6 NO_SET, 6 OTHER_SETTER, 44 EXCLUDE, mostly serve errors), not yet committed. `tests/test_coach.py` (122) by the test-author agent; it found a duplicate id refused without its row, a NaN feature firing every rule that bounds it, and a NaN table cell refused without its row (all fixed and tested). 13 mutations all killed after one survivor was closed. **4850 tests passing** (4738 + 112 skipped without OpenCV). Not committed. |

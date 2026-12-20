@@ -37,6 +37,7 @@ def describe(result: FeatureResult) -> dict[str, Any]:
         "netDistance": result.net_distance,
         "lateralPosition": result.lateral_position,
         "distanceFrames": result.distance_frames,
+        "positionWindow": result.position_window,
         "shoulderAngle": result.shoulder_angle,
         "shoulderCos2": result.shoulder_cos2,
         "shoulderSin2": result.shoulder_sin2,

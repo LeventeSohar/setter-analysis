@@ -402,6 +402,9 @@ def run_clip(row: dict, config, config_print: str, force: bool) -> dict:
     dataset = apply_set_contact(dataset, contact)
     summary["set_contact"] = contact.set_contact
     summary["setter_touched"] = contact.setter_touched
+    if contact.named_by_ball:
+        summary["setter_track"] = contact.setter_track
+        summary["setter_named_by_ball"] = True
     attack = AttackDetector(config, court=court).detect(dataset)
     dataset = apply_attack(dataset, attack)
     summary["attack_contact"] = attack.attack_contact
@@ -427,6 +430,7 @@ def run_clip(row: dict, config, config_print: str, force: bool) -> dict:
     summary["posed_frames"] = len(pose.poses)
     features = FeatureExtractor(config, court=court).extract(dataset)
     summary["net_distance"] = None if features.net_distance is None else round(features.net_distance, 3)
+    summary["position_window"] = features.position_window
     summary["lateral_position"] = (
         None if features.lateral_position is None else round(features.lateral_position, 3)
     )
@@ -512,6 +516,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "setter_track", "ball_coverage", "set_contact", "set_contact_s", "setter_touched",
             "attack_contact", "attack_zone", "posed_frames",
             "net_distance", "lateral_position", "shoulder_angle", "shoulder_consistency", "shoulder_frames",
+            "position_window", "setter_named_by_ball",
             "label_set_time_s", "label_rotation", "label_near_team", "label_set_direction",
         ])
         for row, s in results:
@@ -523,7 +528,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 None if contact is None else round(contact / s["fps"], 2),
                 s.get("setter_touched"), s.get("attack_contact"), s.get("attack_zone"),
                 s.get("posed_frames"), s.get("net_distance"), s.get("lateral_position"), s.get("shoulder_angle"),
-                s.get("shoulder_consistency"), s.get("shoulder_frames"), row["set_time_s"], row["rotation"], row["near_team"], row["set_direction"],
+                s.get("shoulder_consistency"), s.get("shoulder_frames"),
+                s.get("position_window"),
+                bool(s.get("setter_named_by_ball")) if "setter_touched" in s else None,
+                row["set_time_s"], row["rotation"], row["near_team"], row["set_direction"],
             ])
     print(f"wrote {table}")
     proposed = mark_near_serves(results)

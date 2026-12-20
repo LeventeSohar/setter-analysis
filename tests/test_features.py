@@ -55,6 +55,7 @@ from src.features.cli import EXIT_FAILED, EXIT_RESOLVED, EXIT_UNRESOLVED, descri
 from src.features.extractor import (
     CONFIG_KEY_DISTANCE_END,
     CONFIG_KEY_DISTANCE_START,
+    CONFIG_KEY_EARLY_START,
     CONFIG_KEY_MIN_CONFIDENCE,
     CONFIG_KEY_MIN_CONSISTENCY,
     CONFIG_KEY_MIN_DISTANCE_FRAMES,
@@ -90,6 +91,9 @@ DISTANCE_NEAREST_FRAMES = 10
 SHOULDER_NEAREST_FRAMES = 3
 SHOULDER_LENGTH_FRAMES = 7
 """The study's windows as the docstring states them: frames -17 to -10 and -10 to -3."""
+EARLY_FURTHEST_FRAMES = 30
+"""The fallback window's far end: one second at ``FPS``, the shipped config's
+starting value ("one second, the window FR-32 poses")."""
 
 MIN_DISTANCE_FRAMES = 3
 MIN_SHOULDER_FRAMES = 4
@@ -101,6 +105,7 @@ MIN_CONSISTENCY = 0.7
 SETTINGS: dict[str, object] = {
     CONFIG_KEY_DISTANCE_START: DISTANCE_FURTHEST_FRAMES / FPS,
     CONFIG_KEY_DISTANCE_END: DISTANCE_NEAREST_FRAMES / FPS,
+    CONFIG_KEY_EARLY_START: EARLY_FURTHEST_FRAMES / FPS,
     CONFIG_KEY_MIN_DISTANCE_FRAMES: MIN_DISTANCE_FRAMES,
     CONFIG_KEY_SHOULDER_END: SHOULDER_NEAREST_FRAMES / FPS,
     CONFIG_KEY_SHOULDER_WINDOW: SHOULDER_LENGTH_FRAMES / FPS,
@@ -246,7 +251,7 @@ def axial_difference(a: float, b: float) -> float:
 # =============================================================================
 
 
-def test_the_stage_builds_from_the_nine_keys() -> None:
+def test_the_stage_builds_from_the_ten_keys() -> None:
     assert isinstance(stage(), FeatureExtractor)
 
 
@@ -291,6 +296,9 @@ def test_a_time_or_a_span_has_no_ceiling(key: str) -> None:
     changes: dict[str, object] = {key: 5.0}
     if key == CONFIG_KEY_DISTANCE_END:
         changes[CONFIG_KEY_DISTANCE_START] = 6.0
+        changes[CONFIG_KEY_EARLY_START] = 7.0
+    if key == CONFIG_KEY_DISTANCE_START:
+        changes[CONFIG_KEY_EARLY_START] = 6.0
     assert isinstance(stage(**changes), FeatureExtractor)
 
 
@@ -501,6 +509,9 @@ def test_an_end_frame_float_rounding_would_drop_is_kept(end: str) -> None:
                  frame_count=contact + 1)
         )
         assert result.distance_frames == 1, f"contact {contact}"
+        assert "no net distance: 1 setter observations from " in result.notes[0], (
+            f"contact {contact}"
+        )
 
 
 def test_the_net_distance_is_the_median_of_an_odd_count() -> None:
@@ -532,11 +543,13 @@ def test_one_observation_short_of_the_minimum_gives_no_distance_saying_why() -> 
     picks = DISTANCE_OFFSETS[: MIN_DISTANCE_FRAMES - 1]
     result = stage().extract(clip([obs(k, position=short_of_net(1.0)) for k in picks]))
     assert result.net_distance is None
+    assert result.position_window is None
     assert result.distance_frames == MIN_DISTANCE_FRAMES - 1
     assert (
         f"no net distance: {MIN_DISTANCE_FRAMES - 1} setter observations from "
         f"{SETTINGS[CONFIG_KEY_DISTANCE_START]:g} to {SETTINGS[CONFIG_KEY_DISTANCE_END]:g} s "
-        f"before the contact, {MIN_DISTANCE_FRAMES} needed"
+        f"before the contact and 0 from {SETTINGS[CONFIG_KEY_EARLY_START]:g} to "
+        f"{SETTINGS[CONFIG_KEY_DISTANCE_START]:g} s, {MIN_DISTANCE_FRAMES} needed"
     ) in result.notes[0]
 
 
@@ -544,7 +557,14 @@ def test_frames_outside_the_window_do_not_count_toward_the_minimum() -> None:
     outside = [DISTANCE_NEAREST_FRAMES - 1, DISTANCE_FURTHEST_FRAMES + 1, 0, 25]
     result = stage().extract(clip([obs(k, position=short_of_net(1.0)) for k in outside]))
     assert result.net_distance is None
+    # Two of the four (17 + 1 and 25 frames before) lie in the early window, not
+    # enough for it either; none lies in the regular one, and that is the count.
     assert result.distance_frames == 0
+    assert (
+        f"no net distance: 0 setter observations from "
+        f"{SETTINGS[CONFIG_KEY_DISTANCE_START]:g} to {SETTINGS[CONFIG_KEY_DISTANCE_END]:g} s "
+        f"before the contact and 2 from"
+    ) in result.notes[0]
 
 
 def test_past_the_net_is_negative() -> None:
@@ -698,6 +718,229 @@ def test_the_lateral_position_is_measured_without_a_calibration() -> None:
         clip([obs(k, position=across(5.5)) for k in DISTANCE_OFFSETS], transform=None)
     )
     assert result.lateral_position == pytest.approx(5.5)
+
+
+# =============================================================================
+# 4c. The early window: the fallback when the regular one holds too few
+# =============================================================================
+
+EARLY_OFFSETS = tuple(range(DISTANCE_FURTHEST_FRAMES + 1, EARLY_FURTHEST_FRAMES + 1))
+"""Frames before the contact the early window holds: past the regular window's
+start (which stays the regular window's) up to the early start, included."""
+
+
+def early_note(distance: float, lateral: float, count: int, regular: int) -> str:
+    return (
+        f"net distance {distance:.2f} m short of the net and {lateral:.2f} m from the "
+        f"team's left sideline, medians of {count} observations from the early window, "
+        f"{SETTINGS[CONFIG_KEY_EARLY_START]:g} to {SETTINGS[CONFIG_KEY_DISTANCE_START]:g} s "
+        f"before the contact ({regular} in the regular one)"
+    )
+
+
+def neither_note(regular: int, early: int) -> str:
+    return (
+        f"no net distance: {regular} setter observations from "
+        f"{SETTINGS[CONFIG_KEY_DISTANCE_START]:g} to {SETTINGS[CONFIG_KEY_DISTANCE_END]:g} s "
+        f"before the contact and {early} from {SETTINGS[CONFIG_KEY_EARLY_START]:g} to "
+        f"{SETTINGS[CONFIG_KEY_DISTANCE_START]:g} s, {MIN_DISTANCE_FRAMES} needed"
+    )
+
+
+@pytest.mark.parametrize(
+    "early",
+    [DISTANCE_FURTHEST_FRAMES / FPS, (DISTANCE_FURTHEST_FRAMES - 1) / FPS],
+    ids=["equal", "nearer"],
+)
+def test_an_early_start_not_before_the_regular_start_is_refused_naming_both(early: float) -> None:
+    start = SETTINGS[CONFIG_KEY_DISTANCE_START]
+    with pytest.raises(
+        FeatureError,
+        match=re.escape(
+            f"{CONFIG_KEY_EARLY_START} must be greater than {CONFIG_KEY_DISTANCE_START}, "
+            f"got {early!r} and {start!r}"
+        ),
+    ):
+        stage(**{CONFIG_KEY_EARLY_START: early})
+
+
+def test_an_early_start_one_frame_before_the_regular_start_is_accepted() -> None:
+    assert isinstance(
+        stage(**{CONFIG_KEY_EARLY_START: (DISTANCE_FURTHEST_FRAMES + 1) / FPS}), FeatureExtractor
+    )
+
+
+def test_the_shipped_early_window_lies_before_the_regular_one() -> None:
+    config = load_config(DEFAULT_CONFIG_PATH)
+    assert config.get(CONFIG_KEY_EARLY_START) > config.get(CONFIG_KEY_DISTANCE_START)
+
+
+def test_a_full_regular_window_is_used_and_flagged_regular() -> None:
+    result = stage().extract(clip([obs(k, position=short_of_net(1.0)) for k in DISTANCE_OFFSETS]))
+    assert result.position_window == "regular"
+    assert "early" not in result.notes[0]
+
+
+def test_enough_in_the_regular_window_ignores_the_early_one_even_when_it_holds_more() -> None:
+    regular = [obs(k, position=across(2.0, 1.0)) for k in DISTANCE_OFFSETS[:MIN_DISTANCE_FRAMES]]
+    early = [obs(k, position=across(7.0, 5.0)) for k in EARLY_OFFSETS]
+    assert len(early) > len(regular)
+    result = stage().extract(clip(regular + early))
+    assert result.position_window == "regular"
+    assert result.net_distance == pytest.approx(1.0)
+    assert result.lateral_position == pytest.approx(2.0)
+    assert result.distance_frames == MIN_DISTANCE_FRAMES
+    assert (
+        f"net distance 1.00 m short of the net and 2.00 m from the team's left sideline, "
+        f"medians of {MIN_DISTANCE_FRAMES} observations;"
+    ) in result.notes[0]
+
+
+def test_a_short_regular_window_falls_back_to_the_early_one_from_its_observations_only() -> None:
+    """The two regular observations stand where, pooled, they would move both
+    medians: five values 0.2, 0.2, 2.0, 2.5, 3.0 have median 2.0, not 2.5."""
+    regular = [obs(k, position=across(8.0, 0.2)) for k in DISTANCE_OFFSETS[: MIN_DISTANCE_FRAMES - 1]]
+    early = [
+        obs(EARLY_OFFSETS[0], position=across(1.0, 2.0)),
+        obs(EARLY_OFFSETS[4], position=across(2.0, 3.0)),
+        obs(EARLY_OFFSETS[-1], position=across(1.5, 2.5)),
+    ]
+    result = stage().extract(clip(regular + early))
+    assert result.position_window == "early"
+    assert result.net_distance == pytest.approx(2.5)
+    assert result.lateral_position == pytest.approx(1.5)
+    assert result.distance_frames == len(early)
+    assert result.is_resolved is True
+    assert early_note(2.5, 1.5, len(early), len(regular)) in result.notes[0]
+
+
+def test_an_empty_regular_window_falls_back_saying_none_were_there() -> None:
+    early = [obs(k, position=short_of_net(3.0)) for k in EARLY_OFFSETS[:MIN_DISTANCE_FRAMES]]
+    result = stage().extract(clip(early))
+    assert result.position_window == "early"
+    assert result.net_distance == pytest.approx(3.0)
+    assert "(0 in the regular one)" in result.notes[0]
+
+
+def test_both_windows_short_measure_nothing_and_the_note_gives_both_counts() -> None:
+    regular = [obs(k, position=short_of_net(1.0)) for k in DISTANCE_OFFSETS[: MIN_DISTANCE_FRAMES - 1]]
+    early = [obs(k, position=short_of_net(2.0)) for k in EARLY_OFFSETS[: MIN_DISTANCE_FRAMES - 1]]
+    result = stage().extract(clip(regular + early))
+    assert result.net_distance is None
+    assert result.lateral_position is None
+    assert result.position_window is None
+    assert result.is_resolved is False
+    assert neither_note(len(regular), len(early)) in result.notes[0]
+
+
+def test_no_set_contact_has_no_position_window() -> None:
+    result = stage().extract(clip(standard(), contact=None))
+    assert result.position_window is None
+
+
+@pytest.mark.parametrize("contact", range(EARLY_OFFSETS[MIN_DISTANCE_FRAMES - 2], 120))
+def test_an_observation_at_the_regular_start_counts_there_and_not_again_early(contact: int) -> None:
+    """One at the regular window's start and one nearer: two in the regular
+    window, short. Two more in the early window: short too, unless the start
+    frame were counted again there, which would make three. Every contact, so
+    that the float time of the start frame lands on both sides of the bound."""
+    regular = [
+        obs(DISTANCE_FURTHEST_FRAMES, position=short_of_net(1.0), contact=contact),
+        obs(DISTANCE_NEAREST_FRAMES, position=short_of_net(1.0), contact=contact),
+    ]
+    early = [
+        obs(k, position=short_of_net(2.0), contact=contact)
+        for k in EARLY_OFFSETS[: MIN_DISTANCE_FRAMES - 1]
+    ]
+    result = stage().extract(clip(regular + early, contact=contact, frame_count=contact + 1))
+    assert result.net_distance is None, f"contact {contact}"
+    assert neither_note(2, 2) in result.notes[0], f"contact {contact}"
+
+
+def test_the_early_start_frame_is_in_the_early_window() -> None:
+    picks = [EARLY_OFFSETS[0], EARLY_OFFSETS[1], EARLY_FURTHEST_FRAMES]
+    result = stage().extract(clip([obs(k, position=short_of_net(2.0)) for k in picks]))
+    assert result.position_window == "early"
+    assert result.distance_frames == len(picks)
+
+
+def test_a_frame_before_the_early_start_is_not_in_the_early_window() -> None:
+    picks = [EARLY_OFFSETS[0], EARLY_OFFSETS[1], EARLY_FURTHEST_FRAMES + 1]
+    result = stage().extract(clip([obs(k, position=short_of_net(2.0)) for k in picks]))
+    assert result.net_distance is None
+    assert neither_note(0, 2) in result.notes[0]
+
+
+def test_an_early_start_frame_float_rounding_would_drop_is_kept() -> None:
+    bound = SETTINGS[CONFIG_KEY_EARLY_START]
+
+    def dropped(contact: int) -> bool:
+        return not (contact / FPS - (contact - EARLY_FURTHEST_FRAMES) / FPS <= bound)
+
+    contacts = [c for c in range(EARLY_FURTHEST_FRAMES, 400) if dropped(c)]
+    assert contacts, "no contact exercises the rounding; the test would prove nothing"
+    for contact in contacts[:5]:
+        picks = [EARLY_OFFSETS[0], EARLY_OFFSETS[1], EARLY_FURTHEST_FRAMES]
+        result = stage().extract(
+            clip([obs(k, position=short_of_net(2.0), contact=contact) for k in picks],
+                 contact=contact, frame_count=contact + 1)
+        )
+        assert result.position_window == "early", f"contact {contact}"
+        assert result.distance_frames == len(picks), f"contact {contact}"
+
+
+@pytest.mark.parametrize(
+    "regular_count, early_count",
+    [(MIN_DISTANCE_FRAMES - 1, MIN_DISTANCE_FRAMES - 1), (0, MIN_DISTANCE_FRAMES - 1),
+     (MIN_DISTANCE_FRAMES - 1, 0), (1, MIN_DISTANCE_FRAMES - 1)],
+)
+def test_with_both_windows_short_the_frame_count_is_the_regular_window_s(
+    regular_count: int, early_count: int
+) -> None:
+    """Nothing measured: the count is the regular window's, never the early one's."""
+    regular = [obs(k, position=short_of_net(1.0)) for k in DISTANCE_OFFSETS[:regular_count]]
+    early = [obs(k, position=short_of_net(2.0)) for k in EARLY_OFFSETS[:early_count]]
+    result = stage().extract(clip(regular + early))
+    assert result.net_distance is None
+    assert result.distance_frames == regular_count
+
+
+def test_with_the_early_window_used_the_frame_count_is_the_early_window_s() -> None:
+    regular = [obs(k, position=short_of_net(1.0)) for k in DISTANCE_OFFSETS[: MIN_DISTANCE_FRAMES - 1]]
+    early = [obs(k, position=short_of_net(2.0)) for k in EARLY_OFFSETS[: MIN_DISTANCE_FRAMES + 2]]
+    assert len(early) != len(regular)
+    result = stage().extract(clip(regular + early))
+    assert result.position_window == "early"
+    assert result.distance_frames == len(early)
+
+
+def test_with_the_regular_window_used_the_frame_count_is_the_regular_window_s() -> None:
+    regular = [obs(k, position=short_of_net(1.0)) for k in DISTANCE_OFFSETS[: MIN_DISTANCE_FRAMES + 1]]
+    early = [obs(k, position=short_of_net(2.0)) for k in EARLY_OFFSETS]
+    result = stage().extract(clip(regular + early))
+    assert result.position_window == "regular"
+    assert result.distance_frames == len(regular)
+
+
+def test_the_fallback_leaves_the_shoulder_angle_alone() -> None:
+    """The early observations carry shoulders at another angle; the shoulder
+    window is the same with or without them, and so is the answer."""
+    shoulders = [
+        obs(k, position=short_of_net(1.0), keypoints=at_angle(30.0))
+        for k in SHOULDER_OFFSETS
+        if k < DISTANCE_NEAREST_FRAMES
+    ]
+    early = [
+        obs(k, position=short_of_net(2.0), keypoints=at_angle(-60.0))
+        for k in EARLY_OFFSETS[:MIN_DISTANCE_FRAMES]
+    ]
+    alone = stage().extract(clip(shoulders))
+    fallen_back = stage().extract(clip(shoulders + early))
+    assert fallen_back.position_window == "early"
+    assert alone.shoulder_angle == pytest.approx(30.0)
+    assert fallen_back.shoulder_angle == pytest.approx(alone.shoulder_angle)
+    assert fallen_back.shoulder_frames == alone.shoulder_frames
+    assert fallen_back.shoulder_consistency == pytest.approx(alone.shoulder_consistency)
 
 
 # =============================================================================
@@ -1161,7 +1404,7 @@ def config_file_fixture(tmp_path: Path) -> Path:
 
 SUMMARY_KEYS = {
     "isResolved", "setterTrack", "netDistance", "lateralPosition", "distanceFrames",
-    "shoulderAngle",
+    "positionWindow", "shoulderAngle",
     "shoulderCos2", "shoulderSin2", "shoulderFrames", "shoulderConsistency", "notes",
 }
 
@@ -1176,12 +1419,37 @@ def test_the_cli_prints_both_features_and_exits_zero(tmp_path: Path, config_file
     assert summary["netDistance"] == pytest.approx(1.2)
     assert summary["lateralPosition"] == pytest.approx(short_of_net(1.2).x)
     assert summary["distanceFrames"] == len(DISTANCE_OFFSETS)
+    assert summary["positionWindow"] == "regular"
     assert summary["shoulderAngle"] == pytest.approx(30.0)
     assert summary["shoulderCos2"] == pytest.approx(math.cos(math.radians(60.0)))
     assert summary["shoulderSin2"] == pytest.approx(math.sin(math.radians(60.0)))
     assert summary["shoulderFrames"] == len(SHOULDER_OFFSETS)
     assert summary["shoulderConsistency"] == pytest.approx(1.0)
     assert summary["notes"][0].startswith(f"setter track {SETTER}: net distance 1.20 m")
+
+
+def _camel(name: str) -> str:
+    head, *rest = name.split("_")
+    return head + "".join(part.capitalize() for part in rest)
+
+
+def test_describe_has_a_key_for_every_field_of_the_result() -> None:
+    """A field added to ``FeatureResult`` and left out of the CLI's summary fails here."""
+    summary = describe(stage().extract(clip(standard())))
+    assert {_camel(f.name) for f in dataclasses.fields(FeatureResult)} == set(summary)
+
+
+@pytest.mark.parametrize("window", ["regular", "early", None])
+def test_describe_gives_the_position_window(window: Optional[str]) -> None:
+    if window == "regular":
+        observations = [obs(k, position=short_of_net(1.0)) for k in DISTANCE_OFFSETS]
+    elif window == "early":
+        observations = [obs(k, position=short_of_net(1.0)) for k in EARLY_OFFSETS]
+    else:
+        observations = [obs(k, position=short_of_net(1.0)) for k in EARLY_OFFSETS[:1]]
+    result = stage().extract(clip(observations))
+    assert result.position_window == window
+    assert describe(result)["positionWindow"] == window
 
 
 def test_describe_holds_every_field_of_the_result() -> None:

@@ -1974,6 +1974,12 @@ def full_chain_fixture(chain, monkeypatch: pytest.MonkeyPatch) -> types.SimpleNa
     chain.attack = None
     chain.attacked = None
     chain.attack_built = None
+    # FR-30's answer: the setter's own set unless a test replaces it, e.g.
+    # with one where the ball named another track (``named_by_ball``).
+    chain.contact = types.SimpleNamespace(
+        set_contact=SET_FRAME, setter_touched=True, notes=(FR30_NOTE,),
+        setter_track=11, named_by_ball=False,
+    )
 
     class Setter:
         def __init__(self, *a: Any, **k: Any) -> None:
@@ -1989,9 +1995,7 @@ def full_chain_fixture(chain, monkeypatch: pytest.MonkeyPatch) -> types.SimpleNa
 
         def detect(self, dataset: Any) -> Any:
             chain.order.append("FR-30")
-            return types.SimpleNamespace(
-                set_contact=SET_FRAME, setter_touched=True, notes=(FR30_NOTE,)
-            )
+            return chain.contact
 
     def apply_contact(dataset: Any, result: Any) -> Any:
         return dataclasses.replace(
@@ -2137,6 +2141,40 @@ def test_run_clip_records_an_unresolved_attack_as_empty_with_its_note(paths, ful
 def test_run_clip_records_an_empty_fr31_note_when_there_is_none(paths, full_chain) -> None:
     summary, _ = run_full(paths, full_chain, attack_result(False))
     assert summary["notes"]["fr31"] == ""
+
+
+# -- FR-30 naming the setter from the ball -------------------------------------
+
+NAMED_TRACK = 17
+"""A track other than FR-10's 11, which the ball names the setter."""
+
+
+def test_a_setter_named_by_the_ball_replaces_fr10_s_in_the_summary(paths, full_chain) -> None:
+    full_chain.contact = types.SimpleNamespace(
+        set_contact=SET_FRAME, setter_touched=True, notes=(FR30_NOTE,),
+        setter_track=NAMED_TRACK, named_by_ball=True,
+    )
+    summary, _ = run_full(paths, full_chain, attack_result(True, "found"))
+    assert summary["setter_track"] == NAMED_TRACK
+    assert summary["setter_named_by_ball"] is True
+    assert summary["set_contact"] == SET_FRAME
+    assert summary["setter_touched"] is True
+    on_disk = json.loads((paths.derived / "m/rally_0001" / "summary.json").read_text())
+    assert on_disk["setter_track"] == NAMED_TRACK
+    assert on_disk["setter_named_by_ball"] is True
+
+
+def test_fr10_s_setter_stays_in_the_summary_when_the_ball_named_nobody(
+    paths, full_chain
+) -> None:
+    """FR-30's own setter_track is not copied over unless the ball named him."""
+    full_chain.contact = types.SimpleNamespace(
+        set_contact=SET_FRAME, setter_touched=True, notes=(FR30_NOTE,),
+        setter_track=NAMED_TRACK, named_by_ball=False,
+    )
+    summary, _ = run_full(paths, full_chain, attack_result(True, "found"))
+    assert summary["setter_track"] == 11
+    assert "setter_named_by_ball" not in summary
 
 
 def test_run_clip_cuts_fr31_s_note_as_it_cuts_the_others(paths, full_chain) -> None:
@@ -2886,6 +2924,7 @@ def test_the_real_fr33_s_reason_reaches_the_summary_with_no_set_contact(
     from src.features.extractor import (
         CONFIG_KEY_DISTANCE_END,
         CONFIG_KEY_DISTANCE_START,
+        CONFIG_KEY_EARLY_START,
         CONFIG_KEY_MIN_CONFIDENCE as FEATURE_KEY_MIN_CONFIDENCE,
         CONFIG_KEY_MIN_CONSISTENCY,
         CONFIG_KEY_MIN_DISTANCE_FRAMES,
@@ -2905,7 +2944,7 @@ def test_the_real_fr33_s_reason_reaches_the_summary_with_no_set_contact(
     full_chain.attack = attack_result(True, "found")
     config = scan_config(**{
         CONFIG_KEY_DISTANCE_START: 0.5, CONFIG_KEY_DISTANCE_END: 0.3,
-        CONFIG_KEY_MIN_DISTANCE_FRAMES: 3, CONFIG_KEY_SHOULDER_END: 0.1,
+        CONFIG_KEY_EARLY_START: 1.0, CONFIG_KEY_MIN_DISTANCE_FRAMES: 3, CONFIG_KEY_SHOULDER_END: 0.1,
         CONFIG_KEY_SHOULDER_WINDOW: 0.25, FEATURE_KEY_MIN_CONFIDENCE: 0.5,
         CONFIG_KEY_MIN_SPAN: 0.25, CONFIG_KEY_MIN_SHOULDER_FRAMES: 3,
         CONFIG_KEY_MIN_CONSISTENCY: 0.6,
@@ -2916,11 +2955,15 @@ def test_the_real_fr33_s_reason_reaches_the_summary_with_no_set_contact(
         None, None, 0,
     )
     assert summary["lateral_position"] is None
+    assert summary["position_window"] is None
 
 
 FEATURE_COLUMNS = [
     "net_distance", "lateral_position", "shoulder_angle", "shoulder_consistency", "shoulder_frames",
 ]
+WINDOW_COLUMNS = ["position_window", "setter_named_by_ball"]
+"""After the features, before the labels: which window the position came from,
+and whether FR-30's ball named the setter."""
 
 
 def test_the_table_holds_the_features(paths, runs) -> None:
@@ -2966,7 +3009,9 @@ def test_the_feature_columns_follow_posed_frames_and_precede_the_labels(paths, r
         header = next(csv.reader(handle))
     start = header.index("posed_frames") + 1
     assert header[start : start + len(FEATURE_COLUMNS)] == FEATURE_COLUMNS
-    assert header[start + len(FEATURE_COLUMNS)] == "label_set_time_s"
+    after = start + len(FEATURE_COLUMNS)
+    assert header[after : after + len(WINDOW_COLUMNS)] == WINDOW_COLUMNS
+    assert header[after + len(WINDOW_COLUMNS)] == "label_set_time_s"
 
 
 def test_the_table_leaves_the_features_empty_for_a_clip_that_stopped_before_fr33(
@@ -2977,3 +3022,106 @@ def test_the_table_leaves_the_features_empty_for_a_clip_that_stopped_before_fr33
     run_main(paths)
     [row] = table_rows(paths)
     assert [row[column] for column in FEATURE_COLUMNS] == [""] * len(FEATURE_COLUMNS)
+
+
+# -- the position window and the ball-named setter -----------------------------
+
+
+@pytest.mark.parametrize("window", ["regular", "early", None])
+def test_run_clip_records_fr33_s_position_window(paths, full_chain, window) -> None:
+    full_chain.features = feature_result(
+        net_distance=None if window is None else 1.0, position_window=window,
+    )
+    summary, _ = run_full(paths, full_chain, attack_result(True, "found"))
+    assert "position_window" in summary
+    assert summary["position_window"] == window
+    on_disk = json.loads((paths.derived / "m/rally_0001" / "summary.json").read_text())
+    assert on_disk["position_window"] == window
+
+
+def test_run_clip_does_not_record_a_position_window_when_fr33_does_not_run(
+    paths, full_chain
+) -> None:
+    from src.dataset.schema import CourtSide
+
+    full_chain.serve = serve_result(CourtSide.NEAR, False, NEAR_SERVE_REASON)
+    summary, _ = run_full(paths, full_chain, attack_result(True, "found"))
+    assert "position_window" not in summary
+
+
+@pytest.mark.parametrize("window", ["regular", "early"])
+def test_the_table_holds_the_position_window(paths, runs, window: str) -> None:
+    write_corpus(paths.corpus, [clip_row("m/rally_0001")])
+    runs.answers["m/rally_0001"] = {
+        "status": "ok", "fps": FPS, "net_distance": 1.235, "position_window": window,
+    }
+    run_main(paths)
+    [row] = table_rows(paths)
+    assert row["position_window"] == window
+
+
+def test_the_table_leaves_the_position_window_empty_with_no_position(paths, runs) -> None:
+    """A summary from before the column, or with no position: an empty cell."""
+    write_corpus(paths.corpus, [clip_row("m/rally_0001")])
+    runs.answers["m/rally_0001"] = {"status": "ok", "fps": FPS, "position_window": None}
+    run_main(paths)
+    [row] = table_rows(paths)
+    assert row["position_window"] == ""
+
+
+def test_the_table_marks_a_setter_named_by_the_ball(paths, runs) -> None:
+    write_corpus(paths.corpus, [clip_row("m/rally_0001")])
+    runs.answers["m/rally_0001"] = {
+        "status": "ok", "fps": FPS, "setter_track": NAMED_TRACK, "setter_touched": True,
+        "setter_named_by_ball": True,
+    }
+    run_main(paths)
+    [row] = table_rows(paths)
+    assert row["setter_named_by_ball"] == "True"
+    assert row["setter_track"] == str(NAMED_TRACK)
+
+
+@pytest.mark.parametrize("touched", [True, False, None], ids=["set", "no-setter-contact", "unresolved"])
+def test_the_table_says_false_when_fr30_ran_and_the_ball_named_nobody(
+    paths, runs, touched
+) -> None:
+    """FR-30 ran (the summary holds setter_touched, whatever its value) and named
+    nobody from the ball: False, not empty."""
+    write_corpus(paths.corpus, [clip_row("m/rally_0001")])
+    runs.answers["m/rally_0001"] = {
+        "status": "ok", "fps": FPS, "setter_track": 11, "setter_touched": touched,
+    }
+    run_main(paths)
+    [row] = table_rows(paths)
+    assert row["setter_named_by_ball"] == "False"
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        {"status": "no calibration: missing", "fps": FPS},
+        {"status": "ok", "fps": FPS, "setter_track": 11, "serve_contact": 131},
+    ],
+    ids=["no-calibration", "stopped-before-fr30"],
+)
+def test_the_table_leaves_the_ball_named_cell_empty_when_fr30_did_not_run(
+    paths, runs, summary
+) -> None:
+    write_corpus(paths.corpus, [clip_row("m/rally_0001")])
+    runs.answers["m/rally_0001"] = summary
+    run_main(paths)
+    [row] = table_rows(paths)
+    assert row["setter_named_by_ball"] == ""
+
+
+def test_run_clip_records_setter_touched_so_the_table_can_tell_fr30_ran(paths, full_chain) -> None:
+    """The table keys the cell on setter_touched being in the summary; the chain
+    must put it there whenever FR-30 runs, even when it touched nothing."""
+    full_chain.contact = types.SimpleNamespace(
+        set_contact=None, setter_touched=False, notes=(FR30_NOTE,),
+        setter_track=None, named_by_ball=False,
+    )
+    summary, _ = run_full(paths, full_chain, attack_result(True, "found"))
+    assert "setter_touched" in summary
+    assert summary["setter_touched"] is False
+    assert "setter_named_by_ball" not in summary
