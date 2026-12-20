@@ -6,7 +6,7 @@ top. It is the only thing the assistant knows about the repo. If it is out of
 date, the code you get back will be wrong — update it at the end of every module
 chat (see section 9).
 
-**Schema version:** 0.6.0 · **Last updated:** 2026-12-19
+**Schema version:** 0.6.0 · **Last updated:** 2026-12-20
 
 > **Verified 2026-12-11 against commit `cc032a2` on `origin/main`**, by running
 > the suite with and without OpenCV and collecting every test file. Every count
@@ -371,6 +371,15 @@ src/
                      out, pure Python; position sets (2026-12-19)        310
     cli.py           main + read_rows + describe; the composition root   147
     README.md                                                             43
+  coach/             DONE — CoachPrior (FR-35), added 2026-12-20
+    __init__.py      exports the stage and its vocabulary                 23
+    __main__.py      `python -m src.coach`                                 5
+    rules.py         CoachRule + CoachPrior + PriorResult + read_rules
+                     + RuleError; the coach's rules file, read and
+                     evaluated on FR-33's two features                   198
+    cli.py           main + describe + reach; --table counts reach
+                     without directions                                  106
+    README.md                                                             47
   runner/            RallyAnalysis — not created
 config/
   default.yaml       92 tunable values, 4 of them null
@@ -391,6 +400,11 @@ corpus/
                      judged it (5 developer, 19 assistant by eye)
   keypoint_labels.csv  the developer's hand labels, 2026-12-19: eight joints
                      on 57 of the 60 setter frames tools/labelling.py chose
+  test_labels.csv    the held-out Japan - USA set directions, labelled by
+                     the developer 2026-12-20 on the page: 117 of 118
+                     (rally_0011 unlabelled); frozen once committed
+  coach_rules.csv    the developer's coaching rules (FR-35); header only
+                     until the developer writes them
   contact_labels.csv   the developer's first ball-hand contact frame on 26
                      reviewed sets (one "can't tell")
 tools/
@@ -400,6 +414,8 @@ tools/
   labelling.py       builds the local hand-labelling page for 60 keypoint
                      frames and 26 contact clips in data/derived/labelling
                      (2026-12-19)                                            386
+  label_test_set.py  the local page for labelling the held-out Japan - USA
+                     set directions (2026-12-20)                             210
   analyse_rally.py   FR-21: one clip in, a zone and a confidence out
                      (2026-12-19)                                            207
   evaluate_labels.py FR-32's keypoints and FR-30's contact against the
@@ -451,6 +467,8 @@ tests/                               tests  lines
   test_labelling.py                    130    878
   test_evaluate_labels.py              108    941
   test_analyse_rally.py                107    884
+  test_label_test_set.py                51    515
+  test_coach.py                        122    668
   test_court_images.py                  11    191
   fixtures/
     __init__.py
@@ -471,7 +489,7 @@ requirements.txt     the partial pip freeze — iniconfig, packaging, pluggy,
                      2026-12-10. See section 7
 ```
 
-**4674 tests, all passing.** Without OpenCV: **4562 pass and 112 skip, no
+**4850 tests, all passing.** Without OpenCV: **4738 pass and 112 skip, no
 failures and no collection errors** — checked by uninstalling it, not by reading
 the code. Both runs in `.venv`, now a native arm64 Python 3.12.
 
@@ -519,6 +537,7 @@ which is what the ratchet is for.
 | — | Setter features | `FeatureExtractor` | FR-33 | **done 2026-12-19**: the setter's net distance (median court position 0.567-0.333 s before FR-30's contact) and shoulder-line angle to the net (FR-32's 2D shoulders projected through the floor transform, doubled-angle mean over 0.35-0.1 s), the only predictors by the developer's decision. Written to the runner's table, not the dataset. Not committed |
 | — | Direction | `DirectionClassifier` | FR-34 | **done 2026-12-19**: the net-shoulders study's class-balanced ridge, leave one match out, on the 90 reviewed sets in `corpus/reviewed_features.csv`; reproduces all 360 of the study's 100 ms predictions. Best is 38/90 against the majority's 39. Not committed |
 | — | Run harness | `tools/analyse_rally.py` | FR-21 | **done 2026-12-19**: one clip in, a zone and a confidence out: the corpus runner's chain on the clip, FR-34's `position` model fitted on the 90 reviewed sets, confidence the smallest of FR-6/7, FR-8, FR-29, FR-10 and the model's held-out precision for the zone. In `tools/`, not `src/runner`, since it imports every stage. Run on rally_0031 (RIGHT, confidence 0.30; the developer's MIDDLE) and Japan - Oman rally_0139 (no serve, exit 2). Not committed |
+| — | Coach's rules | `CoachPrior` | FR-35 | **built 2026-12-20**: the developer's rules in `corpus/coach_rules.csv` (ranges on FR-33's net distance and lateral position, a LEFT/MIDDLE/RIGHT weighting), read, validated and evaluated; the rules that fire are averaged, none fired is no prior. Not yet blended with the model (decided: 0.3 rules, 0.7 model; needs the model's probabilities). No rules written yet. Not committed |
 | — | Config loader | — | NFR-R4 | **done** |
 | — | Sport geometry | `CourtModel` | NFR-R5 | **done** |
 | — | Rotation fixture | — | — | **done** |
@@ -987,6 +1006,8 @@ used to say FR-2's output went to FR-5 with no conversion at all.)
 | No window, estimator or penalty is chosen on the 90 | the study's warning: the best of several on three matches is not an independent estimate |
 | **The evaluation table's setter position is measured by one rule for all 90 rows, every value measured** | the developer's choice 2026-12-19 over keeping the study's values, though it lowers the score (section 7): `tools/export_reviewed.py` applies the flight-90 study's footpoint rule with the court bounds dropping each candidate box before the best match is chosen (where a far-side blocker's box won, the study lost the frame), and lends a fixed-camera match's medoid transform (every calibrated clip's corners within 10 px of the median: Japan - Oman, USA - Bulgaria) to a clip without one. `position_source` records own / match <clip> / missing: 73 own, 4 match, 13 missing. `position` 40/90, `both` and `both_missing` 40/90, distance 39, majority 39; the study's 43/90 owed part of its lead to the median fill |
 | **Pose and contact timing are evaluated apart from the direction, against hand labels** | the external review's main point and the developer's go-ahead 2026-12-19: the direction score cannot say how well keypoints or the contact are found. Contact: `tools/evaluate_contacts.py` against the 90 reviewed frames (proposed by a ball-based screen and watched, not corrected, so not independent of FR-3's ball) and 24 no-contact clips. Hand labels by the developer on a local page (`tools/labelling.py`, footage kept on the machine): 60 setter frames from FR-32's output (only the USA matches reach it), 15 per match and kind (at contact, 0.5 s before), eight joints; and the first ball-hand contact frame on the 26 reviewed sets FR-30 also found, in a 31-frame window drawn at random around both answers. **Scoring fixed before any label**: a keypoint is correct within 20% of the setter's torso length (shoulder midpoint to hip midpoint, from the labels), with per-joint pixel error and the share of visible joints FR-32 detects; contact as frames from the developer's mark, for FR-30 and the reviewed frames both |
+| **Japan - USA (VNL 2026 final) is the held-out test set** | decided by the developer 2026-12-19, before any of its clips exist, chosen over Japan - France (black against white jerseys, which FR-8 cannot separate by hue). Rules fixed now: its clips are imported as their own match and never added to `corpus/reviewed_features.csv` or used to choose a feature, threshold, window or model; their directions are labelled and frozen before any model result on them is looked at; the model is the one in force when the labels are frozen, and it is evaluated on them once. A first 5-10 clips check that the pipeline calibrates and separates the teams (USA in white, libero navy; Japan in red), which needs no label and no prediction. Noted: USA plays in three of the four matches, with the same setter, so it tests a new opponent and venue more than a new setter |
+| **The coach's rules are data, blended with the model, and fixed before the held-out evaluation** | the developer's idea and choices 2026-12-20: situations a coach knows (a setter on the 3 m line rarely sets the middle: LEFT 0.5, MIDDLE 0.1, RIGHT 0.4) as rules in `corpus/coach_rules.csv`, a CSV since PyYAML may only be used by the config loader; weights in any scale, normalised, so no tolerance on their sum; a rule fires when every feature it bounds is measured and in range (min included, max excluded); fired rules averaged; no rule fired gives no prior, so the rules never pull every rally towards a default. Blend 0.3 rules, 0.7 model, the weight not tuned. The rules and the weight are written from coaching experience and committed before the Japan - USA evaluation, which then runs the model alone and with the rules, both declared beforehand. `python -m src.coach --table` counts each rule's reach on a table without showing any direction |
 | **The rally runner (FR-21) predicts with the position model and reports the smallest confidence along the chain** | the developer's choices 2026-12-19: FR-34's `position` set (40/90 held out, the only before-contact set above always-MIDDLE), fitted by FR-34's new `fit` on all 90 reviewed sets (reversing "trains no model outside the evaluation"); confidence the minimum of FR-6/7, FR-8, FR-29, FR-10 and the model's held-out precision for the predicted zone (RIGHT 0.30: 3 of the 10 sets the evaluation called RIGHT went right). FR-5's confidence is left out (0.000 on every clip, section 7), FR-4's only gates FR-6/7, FR-30, FR-31 and FR-33 compute none. No zone when the chain stops before the setter's position (exit 2, with the reason). In `tools/analyse_rally.py`, a layer over `run_corpus.run_clip`, because a `src/` component may not import another stage |
 | **The setter's lateral position is a feature** | the developer's choice 2026-12-19 after measuring it: with the net distance (FR-34's `position` set, the flight-90 study's court-only model) 43/90, the only score above always-MIDDLE's 39 (LEFT 10/21, MIDDLE 31/39, RIGHT 2/30), within the +-10-point uncertainty; with the angle too (`position_orientation`) 37/90. FR-33 measures it as the median distance from the team's own left sideline over the net distance's observations (`CourtModel.distance_from_team_left`); it matches the study's `court_x` to a median 0.000 m, 0.18 at most, on 18 clips with the contact within a frame of the reviewed one. 20 of the 90 rows lack it and take the fold's median. The hitters' approach was measured and not built (section 7) |
 | **The prediction is made before the set contact; nothing after it is measured** | decided by the developer 2026-12-19: features that use frames after the contact (the ball's flight) were built and then deleted, with everything measured for them |
@@ -1464,6 +1485,9 @@ being asked.
 | 2026-12-11 | **Committed and pushed as `cc032a2`** by the developer: FR-8, the libero and floor-wiper decisions, and this file. Without the `Co-Authored-By` trailer; see section 7. Suite rerun on the commit: 1325 passed. |
 | 2026-12-14 | **Committed and pushed as `42a7eab`** by the developer: FR-9's serve-receive extension, FR-10 with the runner veto, FR-29, schema 0.3.0, FR-2's far margin. Without the `Co-Authored-By` trailer; see section 7. |
 | 2026-12-14 | **Committed as `a84c591`** by the developer: FR-5's far colour and confirmed-only continuations, FR-8's past-a-team colour, FR-10 rebuilt on movement, FR-4's median-fitted lines, FR-29's choice among jumps, FR-3, FR-30 and schema 0.4.0. Without the `Co-Authored-By` trailer, the sixth such commit. |
+| 2026-12-20 | **FR-35, the coach's rules, built** (`src/coach/`), the format first, by the developer's request; the blend with the model is next. `corpus/coach_rules.csv` header only, for the developer to fill. The developer's labels for the held-out set arrived: `corpus/test_labels.csv`, 117 of 118 (26 LEFT, 17 MIDDLE, 18 RIGHT, 6 NO_SET, 6 OTHER_SETTER, 44 EXCLUDE, mostly serve errors), not yet committed. `tests/test_coach.py` (122) by the test-author agent; it found a duplicate id refused without its row, a NaN feature firing every rule that bounds it, and a NaN table cell refused without its row (all fixed and tested). 13 mutations all killed after one survivor was closed. **4850 tests passing** (4738 + 112 skipped without OpenCV). Not committed. |
+| 2026-12-20 | **Japan - USA imported in full and its labelling page built.** 213 clips (`jpn-usa-vnl2026`, 0001-0213; the developer's files had landed in `usa-bul-vnl2026/` and were moved to the inbox first). The corpus run (11 h, the Mac asleep through Power Nap windows; about 30 min of work): 95 USA serves flagged, and of the 118 Japan serves 18 reach a setter position; on the first ten FR-10 names the wrong setter on rally_0002 (#17) and the set is missed on 0007 and 0010. By the test-set rules nothing is tuned on this. `tools/label_test_set.py` writes `data/derived/test_labelling/index.html`: the 118 rallies, played from the footage, six labels (LEFT, MIDDLE, RIGHT, NO_SET, OTHER_SETTER, EXCLUDE), no pipeline output shown; downloads `corpus/test_labels.csv`, to be committed before the one evaluation. `tests/test_label_test_set.py` (51) by the test-author agent; it found a short row escaping as a traceback, the video path not following `OUT`, and duplicate rows (fixed; the page regenerated byte-identical). 10 mutations all killed. **4725 tests passing** (4613 + 112 skipped without OpenCV). Not committed. |
+| 2026-12-19 | **Japan - USA (VNL 2026 final), the held-out test set, started**: 4 trial clips imported as `jpn-usa-vnl2026` (`corpus/matches.csv` row added; colours read by eye). The pipeline calibrates all four (FR-6/7 0.79-0.83, the far baseline found) and separates the teams on all four (USA white near, Japan red far, libero #22 found on two), checked by eye on a frame of each; rally_0001 and 0004 are USA (near) serves and are skipped. No prediction was looked at. |
 | 2026-12-19 | **FR-21, the rally runner, built** (`tools/analyse_rally.py`), by the developer's choices (position model, fitted on all 90; confidence the smallest along the chain). FR-34 gains `fit` and `DirectionModel` (the evaluation unchanged: 39, 40, 40). The corpus runner records FR-5, FR-8, FR-29 and FR-10's confidences in each summary; measured over the 39 clips with a setter position: FR-5 0.000 on all (left out), FR-6/7 0.73-0.86, FR-8 0.44-0.89, FR-29 and FR-10 median 1.0. Run on rally_0031: RIGHT, confidence 0.30 (the developer's MIDDLE); on Japan - Oman rally_0139: no serve, exit 2. `tests/test_analyse_rally.py` (107), `tests/test_classify.py` (313), `tests/test_run_corpus.py` (236) by the test-author agent; it found 42 runner tests broken by stand-ins without a confidence (fixed in the tests), a stale cached summary lowering no part and raising the confidence, a missing OpenCV and a failing stage giving tracebacks (all fixed and tested), and a stale README line. 14 mutations all killed. **4674 tests passing** (4562 + 112 skipped without OpenCV), 92 config keys with 4 unset. Not committed. |
 | 2026-12-19 | **The developer's hand labels scored**: `corpus/keypoint_labels.csv` (57 of 60 frames) and `corpus/contact_labels.csv` (26 clips), labelled on the local page, scored by `tools/evaluate_labels.py` under the rules fixed beforehand (section 6). FR-32: 84% of visible joints within 20% of the torso, median 6.6 px, and every hidden joint still placed confidently. FR-30: 20 of 25 marked contacts within one frame, a systematic frame late (section 7). `tests/test_evaluate_labels.py` (108) by the test-author agent; it found two docstring claims the code did not keep (the torso median, hidden joints per kind and match) and several unrefused inputs (fixed and tested). 18 mutations all killed. **4530 tests passing** (4418 + 112 skipped without OpenCV), 92 config keys with 4 unset. Not committed. |
 | 2026-12-19 | **Pose and contact timing evaluation started**, the external review's main point, by the developer's go-ahead. `tools/evaluate_contacts.py`: FR-30 within 1 frame of the reviewed contact on 22 of 26 found and 22 of 90 overall, no false contacts (section 7). `corpus/reviewed_features.csv` gains `contact_frame`; `corpus/no_contact_reference.csv` (24 clips; rally_0095 removed, the assistant's by-eye 'ace' contradicted by the developer's review, found by the test-author). `tools/labelling.py` builds a local page for the developer's labels (60 keypoint frames, 26 contact clips), scoring fixed beforehand (section 6). Also measured and not built: the setter's shoulder rotation (section 7). `tests/test_evaluate_contacts.py` (61), `tests/test_labelling.py` (130), `tests/test_classify.py` (281) by the test-author agent; it found the labelling window crashing at a 29-frame gap, an undocumented window offset claim, and several unhandled inputs (all fixed; none touched a live clip, the page regenerated byte-identical). 13 and 18 mutations all killed. **4422 tests passing** (4310 + 112 skipped without OpenCV), 92 config keys with 4 unset. Not committed. |

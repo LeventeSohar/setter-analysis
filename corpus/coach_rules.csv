@@ -1,0 +1,4 @@
+rule_id,description,net_distance_min,net_distance_max,lateral_position_min,lateral_position_max,left,middle,right
+attack_line,set from the 3m line,2.7,9,3,5,0.5,0.1,0.4
+pushed_to_left,set from close to the left sideline,,,,3,0.6,0.3,0.1
+pushed_to_right,set from close to the right sideline,,,7,,0.3,0.2,0.5
